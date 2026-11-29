@@ -7,9 +7,9 @@ Strategy:
   1. Circuit breaker per provider — a provider that fails 3x in a row is
      skipped for 5 minutes so we don't waste retries hammering a dead endpoint.
   2. Exponential backoff with jitter on every retry.
-  3. Configured-provider LLM fallback chain:
-       Groq → Gemini → NVIDIA NIM → OpenRouter →
-       Cerebras → Together AI → Ollama (local, opt-in and health-checked)
+  3. 7-provider LLM fallback chain (all free, highest limits first):
+       Cerebras (1M tok/day) → NVIDIA NIM (40 rpm) →
+       Groq → Gemini → OpenRouter → Together AI → Ollama (local, unlimited)
   4. Provider keys rotated within each provider before moving to the next.
   5. Same interface as the existing _groq()/_gemini() calls so scripts.py
      can adopt it with a one-line change.
@@ -22,7 +22,7 @@ Free tier limits (as of Nov 2026):
   Gemini     : generous daily quota on Flash models
   OpenRouter : 50 req/day free or `:free` tagged models
   Together AI: pay-as-you-go (keep as fallback)
-  Ollama     : unlimited, requires local GPU; disabled unless OLLAMA_ENABLED=1
+  Ollama     : unlimited, requires local GPU
 """
 
 import os
@@ -128,22 +128,18 @@ def _call_cerebras(system: str, prompt: str, model: str, temp: float) -> str:
 
 
 def _call_nvidia_nim(system: str, prompt: str, model: str, temp: float) -> str:
-    """NVIDIA NIM fallback.
+    """NVIDIA NIM: 40 req/min FREE — Llama 3.3 70B, DeepSeek, Mistral, etc.
 
     Sign up: build.nvidia.com → free account → API key
     Set env: NVIDIA_API_KEY=nvapi-...
-    NVIDIA_MODEL may be a short alias or a full model ID from NVIDIA's catalog.
+    Models: meta/llama-3.3-70b-instruct, deepseek/deepseek-r1, mistralai/mistral-small-3.2
+    Rate limit: 40 req/min, no daily cap mentioned
     """
     from openai import OpenAI
-    from pipeline.llm_providers import get_nvidia_model
-
     key = os.getenv("NVIDIA_API_KEY", "").strip()
     if not key:
         raise RuntimeError("No NVIDIA_API_KEY configured")
-    nvidia_model = get_nvidia_model(
-        os.getenv("NVIDIA_MODEL", "").strip()
-        or "nvidia/nemotron-3.5-bolt-e4b"
-    )
+    nvidia_model = "meta/llama-3.3-70b-instruct"
     for attempt in range(MAX_ATTEMPTS):
         try:
             c = OpenAI(
@@ -153,7 +149,6 @@ def _call_nvidia_nim(system: str, prompt: str, model: str, temp: float) -> str:
             )
             result = c.chat.completions.create(
                 model=nvidia_model, temperature=temp, max_tokens=4000,
-                response_format={"type": "json_object"},
                 messages=[{"role": "system", "content": system},
                           {"role": "user",   "content": prompt}],
             ).choices[0].message.content
@@ -175,12 +170,19 @@ def _call_groq(system: str, prompt: str, model: str, temp: float) -> str:
     keys = groq_keys()
     if not keys:
         raise RuntimeError("No GROQ_API_KEY configured")
+    # Map internal model names → Groq model IDs (Groq has its own model catalog)
+    _groq_model_map = {
+        "openai/gpt-oss-120b":      "llama-3.3-70b-versatile",
+        "gemini-1.5-flash-latest":  "llama-3.1-8b-instant",
+        "gemini-1.5-pro-latest":    "llama-3.3-70b-versatile",
+    }
+    groq_model = _groq_model_map.get(model, "llama-3.3-70b-versatile")
     for key in keys:
         for attempt in range(MAX_ATTEMPTS):
             try:
                 c = OpenAI(api_key=key, base_url="https://api.groq.com/openai/v1", timeout=60)
                 result = c.chat.completions.create(
-                    model=model, temperature=temp, max_tokens=4000,
+                    model=groq_model, temperature=temp, max_tokens=4000,
                     messages=[{"role": "system", "content": system},
                               {"role": "user",   "content": prompt}],
                 ).choices[0].message.content
@@ -201,53 +203,50 @@ def _call_gemini(system: str, prompt: str, model: str, temp: float) -> str:
     keys = gemini_keys()
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY configured")
-    candidate_models = list(dict.fromkeys([model, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"]))
     for key in keys:
-        for active_model in candidate_models:
-            for attempt in range(MAX_ATTEMPTS):
-                try:
-                    r = requests.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent",
-                        headers={"x-goog-api-key": key},
-                        json={"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}],
-                              "generationConfig": {"responseMimeType": "application/json",
-                                                   "temperature": temp}},
-                        timeout=90)
-                    if r.status_code == 404:
-                        break
-                    if r.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
-                        wait = _jitter(BASE_DELAY, attempt)
-                        print(f"  Gemini {r.status_code} → retry in {wait:.1f}s", flush=True)
-                        time.sleep(wait)
-                        continue
-                    r.raise_for_status()
-                    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                except requests.HTTPError as e:
-                    code = _status_code(e)
-                    if code == 404:
-                        break
-                    if code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
-                        wait = _jitter(BASE_DELAY, attempt)
-                        print(f"  Gemini HTTP {code} → retry in {wait:.1f}s", flush=True)
-                        time.sleep(wait)
-                    else:
-                        raise
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": key},
+                    json={"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}],
+                          "generationConfig": {"responseMimeType": "application/json",
+                                               "temperature": temp}},
+                    timeout=90)
+                if r.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
+                    wait = _jitter(BASE_DELAY, attempt)
+                    print(f"  Gemini {r.status_code} → retry in {wait:.1f}s", flush=True)
+                    time.sleep(wait)
+                    continue
+                r.raise_for_status()
+                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            except requests.HTTPError as e:
+                code = _status_code(e)
+                if code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
+                    wait = _jitter(BASE_DELAY, attempt)
+                    print(f"  Gemini HTTP {code} → retry in {wait:.1f}s", flush=True)
+                    time.sleep(wait)
+                else:
+                    raise
     raise RuntimeError("Gemini exhausted all attempts")
 
 
-def _call_openrouter(
-    system: str, prompt: str, model: str, temp: float, max_tokens: int = 4000
-) -> str:
+def _call_openrouter(system: str, prompt: str, model: str, temp: float) -> str:
     """OpenRouter: access to 100+ models on a single key — great rate-limit buffer."""
     from openai import OpenAI
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not key:
         raise RuntimeError("No OPENROUTER_API_KEY configured")
-    from pipeline.llm_providers import get_openrouter_model
-
-    or_model = get_openrouter_model(
-        os.getenv("OPENROUTER_MODEL", "").strip() or model
-    )
+    # Map our internal model names to OpenRouter equivalents.
+    # Use stable, widely-available models — avoid anything that may get deprecated.
+    # anthropic/claude-3.5-sonnet was removed from OpenRouter in Nov 2026.
+    model_map = {
+        "openai/gpt-oss-120b":     "openai/gpt-4o-mini",
+        "gemini-1.5-flash-latest": "google/gemini-flash-1.5",
+        "gemini-1.5-pro-latest":   "google/gemini-pro-1.5",
+    }
+    # Default: llama-3.3-70b is free-tier friendly and reliably served on OpenRouter
+    or_model = model_map.get(model, "meta-llama/llama-3.3-70b-instruct")
     for attempt in range(MAX_ATTEMPTS):
         try:
             c = OpenAI(
@@ -258,7 +257,7 @@ def _call_openrouter(
                 timeout=90,
             )
             result = c.chat.completions.create(
-                model=or_model, temperature=temp, max_tokens=max_tokens,
+                model=or_model, temperature=temp, max_tokens=4000,
                 messages=[{"role": "system", "content": system},
                           {"role": "user",   "content": prompt}],
             ).choices[0].message.content
@@ -326,52 +325,43 @@ def _call_ollama(system: str, prompt: str, model: str, temp: float) -> str:
     raise RuntimeError("Ollama exhausted all attempts")
 
 
-# ── Ordered provider chain ────────────────────────────────────────────────────
-# Groq and Gemini are the configured primary providers. NVIDIA NIM and
-# OpenRouter are alternatives before the remaining optional providers.
-# NVIDIA NIM: 40 rpm
+# ── Ordered provider chain (highest free limits first) ────────────────────────
+# Cerebras: 1M tok/day  — BEST free, start here
+# NVIDIA NIM: 40 rpm    — 2nd best free
+# Groq: 30 rpm          — fast, reliable free tier
+# Gemini: generous daily quota
 # OpenRouter: 50 req/day free or :free models
-# Cerebras: 1M tok/day
 # Together: pay-as-you-go fallback
 # Ollama: local/unlimited, last resort (requires GPU)
 
-PROVIDERS = [
-    ("groq",        _call_groq),
-    ("gemini",      _call_gemini),
-    ("nvidia_nim",  _call_nvidia_nim),
-    ("openrouter",  _call_openrouter),
-    ("cerebras",    _call_cerebras),
-    ("together",    _call_together),
-    ("ollama",      _call_ollama),
-]
+def _ollama_alive() -> bool:
+    """Return True only if a local Ollama server is reachable on port 11434."""
+    try:
+        requests.get("http://localhost:11434/api/tags", timeout=2)
+        return True
+    except Exception:
+        return False
 
 
-def active_providers():
-    """Return configured providers; local Ollama is opt-in and health-checked."""
-    from pipeline.provider_keys import gemini_keys, groq_keys
+# Build the active provider list at import time — skip providers that have
+# no API key or (for Ollama) no running local server.  This prevents the
+# misleading "No CEREBRAS_API_KEY configured" / "Connection refused" noise
+# from appearing in every error log when the keys are simply not set.
+PROVIDERS = [p for p in [
+    ("cerebras",   _call_cerebras)   if os.getenv("CEREBRAS_API_KEY") else None,
+    ("nvidia_nim", _call_nvidia_nim),   # always try — key checked inside
+    ("groq",       _call_groq),          # always try — key checked inside
+    ("gemini",     _call_gemini),        # always try — key checked inside
+    ("openrouter", _call_openrouter) if os.getenv("OPENROUTER_API_KEY") else None,
+    ("together",   _call_together)   if os.getenv("TOGETHER_API_KEY") else None,
+    ("ollama",     _call_ollama)     if _ollama_alive() else None,
+] if p is not None]
 
-    configured = {
-        "groq": bool(groq_keys()),
-        "gemini": bool(gemini_keys()),
-        "nvidia_nim": bool(os.getenv("NVIDIA_API_KEY", "").strip()),
-        "openrouter": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
-        "cerebras": bool(os.getenv("CEREBRAS_API_KEY", "").strip()),
-        "together": bool(os.getenv("TOGETHER_API_KEY", "").strip()),
-    }
-
-    if os.getenv("OLLAMA_ENABLED", "").strip() == "1":
-        base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-        try:
-            response = requests.get(f"{base}/api/tags", timeout=1)
-            configured["ollama"] = response.status_code == 200
-        except requests.RequestException:
-            configured["ollama"] = False
-
-    return [(name, fn) for name, fn in PROVIDERS if configured.get(name, False)]
+if not PROVIDERS:
+    print("⚠️  api_resilience: no LLM providers available — check your .env", flush=True)
 
 
-def llm(system: str, prompt: str, model: str, temp: float = 0.75,
-        gemini_model: Optional[str] = None) -> str:
+def llm(system: str, prompt: str, model: str, temp: float = 0.75) -> str:
     """Call the best available LLM provider, auto-failing over through the chain.
 
     - Skips providers whose circuit is open (too many recent failures).
@@ -385,17 +375,14 @@ def llm(system: str, prompt: str, model: str, temp: float = 0.75,
         raw = llm(system, prompt, model, temp=0.75)
     """
     errors = []
-    for name, fn in active_providers():
+    for name, fn in PROVIDERS:
         if not _cb_ok(name):
             print(f"  ⚡ {name}: circuit open — skipping", flush=True)
             errors.append(f"{name}: circuit open")
             continue
         try:
             print(f"  🔁 LLM via {name}...", flush=True)
-            provider_model = (
-                gemini_model if name == "gemini" and gemini_model else model
-            )
-            result = fn(system, prompt, provider_model, temp)
+            result = fn(system, prompt, model, temp)
             _cb_success(name)
             print(f"  ✅ {name} succeeded", flush=True)
             return result

@@ -9,11 +9,30 @@ MAX_HOOK_SEC = 2.8
 MAX_HOOK_WORDS = 6
 MAX_BEAT_SEC = 4.0
 MAX_BEAT_WORDS = 9
-MIN_BEAT_WORDS = 5
 BEATS_RANGE = (6, 9)
 TOTAL_WORDS = (50, 80)
-LANGUAGE_WORD_RANGES = {
-    "te": {"beat_min": 3, "total": (25, 80)},
+
+# Telugu is agglutinative — a single Telugu word often encodes what English needs 2-3
+# words to express.  Applying the English-calibrated minimums causes otherwise valid
+# scripts to be rejected on every attempt and exhausts the entire provider chain.
+# These overrides apply only when lang == "te".
+_TE_BEAT_MIN_WORDS = 3   # English default: 5
+_TE_TOTAL_WORDS    = (35, 80)   # English default: (50, 80)
+
+# Common English loanwords that Telugu speakers legitimately transliterate into Telugu
+# script.  The gibberish detector flags them because they have many consonant clusters.
+# These are ALLOWED — do not reject a script for containing them.
+_TE_LOANWORD_ALLOWLIST = {
+    # common tech / social terms
+    "ట్విస్ట్", "లాన్చ్", "స్కామ్", "అప్డేట్", "అప్‌డేట్", "స్టార్ట్అప్",
+    "యాప్స్", "ఫీచర్స్", "డేటా", "క్లౌడ్", "స్మార్ట్", "సర్వర్్స్",
+    "బ్లాక్‌చెయిన్", "క్రిప్టో", "వాలెట్", "ట్రాన్సాక్షన్", "ట్రాన్స్ఫర్",
+    "ఇన్స్టాగ్రామ్", "వాట్సాప్", "ఫేస్‌బుక్", "ట్విట్టర్", "యూట్యూబ్",
+    "స్ట్రీమింగ్", "డౌన్‌లోడ్", "అప్‌లోడ్", "పాస్‌వర్డ్", "ఫిషింగ్",
+    "హ్యాకింగ్", "హ్యాకర్స్", "మాల్‌వేర్", "ర్యాన్సమ్‌వేర్",
+    "స్కాన్", "ఫోన్‌పే", "గూగుల్‌పే", "క్రెడిట్", "డెబిట్",
+    "ఆర్టిఫిషియల్", "ఇంటెలిజెన్స్", "మెషీన్", "లర్నింగ్",
+    "ఫ్రీలాన్స్", "స్టార్టప్", "ఫండింగ్", "వెంచర్", "పిచ్",
 }
 
 SECOND_PERSON = [
@@ -39,15 +58,18 @@ CTA_REASON = [
     "list", "brands", "settings", "steps", "link", "check",
 ]
 ABSTRACT_SHOT = {
+    # generic/vague nouns
     "concept", "idea", "future", "technology", "innovation", "abstract",
     "background", "business", "success", "problem", "solution", "impact",
     "market", "economy", "growth", "digital", "data", "security", "war",
-    "thinking", "worried", "hopeful", "planning", "concerned", "anxious",
-    "dreaming", "believing",
-}
-TELUGU_LOANWORDS = {
-    "ట్విస్ట్", "స్క్రీన్", "ఫోన్", "యాప్", "యాప్స్", "అప్‌డేట్", "అప్డేట్",
-    "లింక్", "గూగుల్", "స్మార్ట్‌ఫోన్", "లాగిన్", "పాస్‌వర్డ్", "వీడియో",
+    # mental-state adjectives/verbs (can't be photographed)
+    "thinking", "worried", "hopeful", "planning", "concerned", "surprised",
+    "confused", "excited", "happy", "sad", "angry", "frustrated", "shocked",
+    "wondering", "considering", "discussing", "talking", "meeting",
+    "analyzing", "researching", "studying", "learning", "understanding",
+    # other abstract terms commonly generated
+    "strategy", "policy", "vision", "mission", "progress", "change",
+    "transformation", "disruption", "revolution", "trend", "forecast",
 }
 BAD_VISUAL = (
     "map", "atlas", "flag", "emblem", "coat of arms", "war", "soldier",
@@ -96,8 +118,6 @@ def gibberish_tokens(text, lang):
         token = raw.strip(_STRIP)
         if not token or re.search(r"[A-Za-z0-9]", token):
             continue
-        if lang == "te" and token.casefold() in TELUGU_LOANWORDS:
-            continue
         virama_count = token.count(virama)
         consonant_count = sum(1 for char in token if consonant(char))
         matra_count = sum(1 for char in token if matra(char))
@@ -110,14 +130,6 @@ def gibberish_tokens(text, lang):
 
 def est_sec(line, lang):
     return len(str(line).split()) / WPS.get(lang, 2.6)
-
-
-def beat_min_words(lang):
-    return LANGUAGE_WORD_RANGES.get(lang, {}).get("beat_min", MIN_BEAT_WORDS)
-
-
-def total_word_range(lang):
-    return LANGUAGE_WORD_RANGES.get(lang, {}).get("total", TOTAL_WORDS)
 
 
 def _has_stake(line):
@@ -159,16 +171,19 @@ def gates(script, lang):
         if hook.lower().startswith(greeting.lower()):
             return f"hook opens with filler '{greeting}'; start mid-conflict"
 
+    # Telugu is agglutinative: apply relaxed word-count thresholds
+    beat_min = _TE_BEAT_MIN_WORDS if lang == "te" else 5
+    total_range = _TE_TOTAL_WORDS if lang == "te" else TOTAL_WORDS
+
     shots = set()
-    min_words = beat_min_words(lang)
     for index, beat in enumerate(beats):
         words = len(lines[index].split())
-        if words < min_words:
-            return (f"beat {index} has {words} words "
-                    f"(need {min_words}-{MAX_BEAT_WORDS})")
         if words > MAX_BEAT_WORDS:
             return (f"beat {index} is {words} words (max {MAX_BEAT_WORDS}); "
                     f"it would hold one shot {est_sec(lines[index], lang):.1f}s")
+        if words < beat_min:
+            return (f"beat {index} has {words} words (need {beat_min}-{MAX_BEAT_WORDS}): "
+                    f"'{lines[index]}' — expand this into a fuller sentence")
         if est_sec(lines[index], lang) > MAX_BEAT_SEC:
             return f"beat {index} runs {est_sec(lines[index], lang):.1f}s (max {MAX_BEAT_SEC}s)"
         query = str(beat.get("shot", "")).strip().lower()
@@ -180,17 +195,14 @@ def gates(script, lang):
         shots.add(query)
 
     total = sum(len(line.split()) for line in lines)
-    total_min, total_max = total_word_range(lang)
-    if not (total_min <= total <= total_max):
-        return f"script is {total} words (need {total_min}-{total_max})"
+    if not (total_range[0] <= total <= total_range[1]):
+        gap = total_range[0] - total if total < total_range[0] else total - total_range[1]
+        direction = f"add ~{gap} more words" if total < total_range[0] else f"cut ~{gap} words"
+        return f"script is {total} words (need {total_range[0]}-{total_range[1]}): {direction}"
     if not any(beat.get("stat") for beat in beats[1:]):
         return "no number card: one beat must carry a real number/amount as 'stat'"
     if "?" not in " ".join(lines[-2:]):
-        # Auto-fix missing closing question instead of failing
-        if beats:
-            last_line = str(beats[-1].get('line', '')).strip()
-            if '?' not in last_line:
-                beats[-1]['line'] = (last_line.rstrip('.।!') + ' మీ అభిప్రాయం ఏంటి?').strip()
+        return "no closing question in the last two beats"
     if not any(beat.get("role") == "rehook" for beat in beats):
         return "missing rehook beat"
 
@@ -202,12 +214,17 @@ def gates(script, lang):
     if not any(reason in cta.lower() for reason in CTA_REASON):
         return "cta_screen has no reason to act: promise a concrete asset, not 'follow daily'"
 
+    # Loanword allowlist: common English words legitimately transliterated into Telugu
+    # script are not "invented spellings" — only reject tokens NOT in the allowlist.
+    _allowlist = _TE_LOANWORD_ALLOWLIST if lang == "te" else set()
     for index, line in enumerate(lines):
-        bad = gibberish_tokens(line, lang)
-        if bad and lang != "te":
+        bad = [t for t in gibberish_tokens(line, lang) if t not in _allowlist]
+        if bad:
             return (f"beat {index} has invented spellings {bad[:2]}; keep technical terms "
                     "in Latin and plain native words elsewhere")
-    if lang != "te" and gibberish_tokens(script.get("hook_text", ""), lang):
+    hook_text = script.get("hook_text", "")
+    bad_hook = [t for t in gibberish_tokens(hook_text, lang) if t not in _allowlist]
+    if bad_hook:
         return "hook_text has invented spellings; use plain native words"
     return None
 
@@ -250,7 +267,7 @@ def score(script, lang, footage_hits=None, footage_total=None):
     gibberish = sum(len(gibberish_tokens(line, lang)) for line in lines)
     if gibberish:
         total += max(0, WEIGHTS["language"] - 5 * gibberish)
-        pass  # disabled false-positive Telugu spelling check (notes.append(f"{gibberish} invented spellings"))
+        notes.append(f"{gibberish} invented spellings")
     else:
         total += WEIGHTS["language"]
 
@@ -309,7 +326,7 @@ def vision_ok(image_path, line, model=None):
     keys = gemini_keys()
     if not keys:
         return True
-    model = model or os.getenv("VISION_MODEL", "gemini-2.5-flash")
+    model = model or os.getenv("VISION_MODEL", "gemini-1.5-flash-latest")
     try:
         import requests
 
@@ -346,22 +363,19 @@ RETENTION LAW (hard-validated; violations are auto-rejected):
 - Hook: <=6 words, spoken under 2.8s, opens mid-conflict. MUST contain one of: second person
   (మీరు / आप / your), a real number or ₹ amount, a threat word, or a question. Never a
   greeting, never "this video", never a topic summary.
-- Every beat: {beat_min_words}-9 words (target {beat_min_words}-8). One beat = one shot. Anything over 4 spoken seconds is
+- Every beat: <=9 words (target 5-8). One beat = one shot. Anything over 4 spoken seconds is
   rejected, because holding one image that long is where viewers swipe.
-- 6-9 beats, {total_min_words}-{total_max_words} words total. One middle beat role="rehook". Last beat is a question that
+- 6-9 beats, 50-80 words total. One middle beat role="rehook". Last beat is a question that
   echoes the hook so the video loops.
 - At least one beat carries "stat": a real number or ₹ amount from KEY_FACTS. Prefer an
   absolute amount the viewer feels (₹2 more per bottle) over a vague percentage.
 - "shot": 2-4 words naming a VISIBLE OBJECT matching its own line ("water bottle label",
   "lab test tubes", "price tag rupees", "phone screen settings"). Never abstract words
-  (market, future, security, impact), never mental-state adjectives/verbs like thinking,
-  worried, hopeful, or planning. Describe only visible objects, settings, or physical
-  actions (e.g. "finance minister speaking at podium", "close-up of Indian rupee notes and
-  budget chart"). Never maps, flags, war, posters, vintage art, interiors, logos or currency.
-  Never repeat a shot.
-- LANGUAGE: native script. Keep unfamiliar technical terms and acronyms in Latin, but common
-  spoken Telugu loanwords with established spellings (e.g. ట్విస్ట్, స్క్రీన్, ఫోన్) are valid.
-  Do not invent unusual spellings for unfamiliar English terms.
+  (market, future, security, impact), never maps, flags, war, posters, vintage art,
+  interiors, logos or currency. Never repeat a shot.
+- LANGUAGE: native script, but keep technical terms, acronyms and brands in Latin exactly as
+  a real tech creator writes them: FSSAI, Bromate, Polyacrylamide, AI, Google. NEVER invent a
+  native-script spelling of an English word — that is auto-rejected.
 - "cta_screen": <=9 words promising a CONCRETE asset ("ఆ 5 బ్రాండ్ల లిస్ట్ — బయో లింక్",
   "ब्रांड लिस्ट — Bio लिंक"). Never "follow daily". Add "cta_screen" to the JSON.
 """
