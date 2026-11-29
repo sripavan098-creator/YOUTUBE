@@ -12,6 +12,13 @@ def _tts_jitter(attempt: int) -> float:
 
 # --- Sarvam Config ---
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
+if not SARVAM_API_KEY:
+    print(
+        "\n⚠️  SARVAM_API_KEY not set → voice will use Edge TTS (robotic Microsoft voice).\n"
+        "   Add SARVAM_API_KEY=<your-key> to your .env for natural Telugu/Hindi voice.\n"
+        "   Get a free key at: https://dashboard.sarvam.ai/\n",
+        flush=True,
+    )
 # Supports both built-in names (e.g., "maitreyi") AND cloned IDs (e.g., "svc-804803aa...")
 SARVAM_VOICES = {
     "hi": os.getenv("SARVAM_VOICE_HI", "meera"),
@@ -83,7 +90,7 @@ def _sarvam_tts(text, lang, wav_path):
     raise Exception("Sarvam returned no audio data")
 
 def _gemini_tts(text, lang, wav_path):
-    """Fallback 1: Gemini 3.8 Flash TTS"""
+    """Fallback 1: Gemini TTS — tries newest → oldest real model names."""
     from pipeline.provider_keys import gemini_keys
 
     keys = gemini_keys()
@@ -91,7 +98,8 @@ def _gemini_tts(text, lang, wav_path):
         raise ValueError("No GEMINI_API_KEY")
     from google import genai
 
-    for model in ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]:
+    # Real Gemini TTS model IDs (newest first; fake names like gemini-3.5/3.8 don't exist)
+    for model in ["gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]:
         for index, key in enumerate(keys):
             try:
                 client = genai.Client(

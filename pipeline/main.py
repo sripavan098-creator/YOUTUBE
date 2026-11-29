@@ -70,6 +70,20 @@ def _clean_dict(script):
 
 CFG = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
 
+# ── Startup: warn about common .env mistakes that cause silent failures ────────
+_BAD_MODELS = {"gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash-lite-tts",
+               "gemini-3.8-flash-tts", "gemini-3.5-flash-latest"}
+for _env_key in ("VISION_MODEL",):
+    _val = os.getenv(_env_key, "")
+    if _val in _BAD_MODELS:
+        print(f"⚠️  {_env_key}={_val!r} is a fake model name — update your .env to "
+              f"VISION_MODEL=gemini-1.5-flash-latest", flush=True)
+for _cfg_key in ("model_primary", "model_fallback", "model_fallback2"):
+    _val = CFG.get(_cfg_key, "")
+    if _val in _BAD_MODELS:
+        print(f"⚠️  config.yaml {_cfg_key}={_val!r} is a fake model name", flush=True)
+# ─────────────────────────────────────────────────────────────────────────────
+
 # Angle generation costs one LLM call per story, so generate for a wider pool than we
 # need: skipped or failed stories must not leave a channel short of its 4 videos.
 ANGLE_POOL = 4

@@ -491,7 +491,8 @@ def check_script(d, lang=None):
         n = len(b["line"].split())
         beat_min_words = R.beat_min_words(lang)
         if n < beat_min_words or n > BEAT_MAX_WORDS:
-            return f"beat {i} has {n} words (need {beat_min_words}-{BEAT_MAX_WORDS})"
+            return (f"beat {i} has {n} words (need {beat_min_words}-{BEAT_MAX_WORDS}): "
+                    f"'{b['line']}' — {'expand this into a fuller sentence' if n < beat_min_words else 'shorten this'}")
         shot = str(b.get("shot", "")).strip().lower()
         if not shot:
             return f"beat {i} has no shot"
@@ -506,7 +507,14 @@ def check_script(d, lang=None):
     total = sum(len(l.split()) for l in lines)
     script_min_words, script_max_words = R.total_word_range(lang)
     if not (script_min_words <= total <= script_max_words):
-        return f"script is {total} words (need {script_min_words}-{script_max_words})"
+        gap = (script_min_words - total if total < script_min_words
+               else total - script_max_words)
+        direction = (
+            f"add ~{gap} more words by expanding each beat line"
+            if total < script_min_words else f"cut ~{gap} words"
+        )
+        return (f"script is {total} words (need {script_min_words}-{script_max_words}): "
+                f"{direction}")
     if not any("?" in l for l in lines[-2:]):
         return "no closing question in the last two beats"
     if not str(d.get("title", "")).strip():
@@ -615,7 +623,7 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
     slug = _slug(story["title"]) + "_" + lcfg["lang"]
     for provider, fn, model in _providers(cfg):
         feedback = ""
-        for attempt in range(2):
+        for attempt in range(3):
             raw = ""
             try:
                 print(f"  script [{lcfg['lang']}] via {provider} ({model}) "
