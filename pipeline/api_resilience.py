@@ -7,9 +7,9 @@ Strategy:
   1. Circuit breaker per provider — a provider that fails 3x in a row is
      skipped for 5 minutes so we don't waste retries hammering a dead endpoint.
   2. Exponential backoff with jitter on every retry.
-  3. 7-provider LLM fallback chain (all free, highest limits first):
-       Cerebras (1M tok/day) → NVIDIA NIM (40 rpm) →
-       Groq → Gemini → OpenRouter → Together AI → Ollama (local, unlimited)
+  3. 7-provider LLM fallback chain:
+       Groq → Gemini → NVIDIA NIM → OpenRouter →
+       Cerebras → Together AI → Ollama (local, unlimited)
   4. Provider keys rotated within each provider before moving to the next.
   5. Same interface as the existing _groq()/_gemini() calls so scripts.py
      can adopt it with a one-line change.
@@ -315,27 +315,28 @@ def _call_ollama(system: str, prompt: str, model: str, temp: float) -> str:
     raise RuntimeError("Ollama exhausted all attempts")
 
 
-# ── Ordered provider chain (highest free limits first) ────────────────────────
-# Cerebras: 1M tok/day  — BEST free, start here
-# NVIDIA NIM: 40 rpm    — 2nd best free
-# Groq: 30 rpm          — fast, reliable free tier
-# Gemini: generous daily quota
+# ── Ordered provider chain ────────────────────────────────────────────────────
+# Groq and Gemini are the configured primary providers. NVIDIA NIM and
+# OpenRouter are alternatives before the remaining optional providers.
+# NVIDIA NIM: 40 rpm
 # OpenRouter: 50 req/day free or :free models
+# Cerebras: 1M tok/day
 # Together: pay-as-you-go fallback
 # Ollama: local/unlimited, last resort (requires GPU)
 
 PROVIDERS = [
-    ("cerebras",    _call_cerebras),
-    ("nvidia_nim",  _call_nvidia_nim),
     ("groq",        _call_groq),
     ("gemini",      _call_gemini),
+    ("nvidia_nim",  _call_nvidia_nim),
     ("openrouter",  _call_openrouter),
+    ("cerebras",    _call_cerebras),
     ("together",    _call_together),
     ("ollama",      _call_ollama),
 ]
 
 
-def llm(system: str, prompt: str, model: str, temp: float = 0.75) -> str:
+def llm(system: str, prompt: str, model: str, temp: float = 0.75,
+        gemini_model: Optional[str] = None) -> str:
     """Call the best available LLM provider, auto-failing over through the chain.
 
     - Skips providers whose circuit is open (too many recent failures).
@@ -356,7 +357,10 @@ def llm(system: str, prompt: str, model: str, temp: float = 0.75) -> str:
             continue
         try:
             print(f"  🔁 LLM via {name}...", flush=True)
-            result = fn(system, prompt, model, temp)
+            provider_model = (
+                gemini_model if name == "gemini" and gemini_model else model
+            )
+            result = fn(system, prompt, provider_model, temp)
             _cb_success(name)
             print(f"  ✅ {name} succeeded", flush=True)
             return result

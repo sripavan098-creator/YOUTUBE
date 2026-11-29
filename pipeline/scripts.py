@@ -395,7 +395,10 @@ def _providers(cfg):
 
     # Wrap the resilient caller so it matches the (system, prompt, model, temp) signature
     def _resilient(system, prompt, model, temp=0.75):
-        return _resilient_llm(system, prompt, model, temp)
+        return _resilient_llm(
+            system, prompt, model, temp,
+            gemini_model=cfg.get("model_fallback"),
+        )
 
     primary = [(_resilient, cfg["model_primary"])]
     # Keep original direct providers as final fallbacks in case resilience layer itself errors
