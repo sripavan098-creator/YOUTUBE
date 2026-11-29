@@ -237,13 +237,16 @@ def _call_openrouter(system: str, prompt: str, model: str, temp: float) -> str:
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not key:
         raise RuntimeError("No OPENROUTER_API_KEY configured")
-    # Map our internal model names to OpenRouter equivalents
+    # Map our internal model names to OpenRouter equivalents.
+    # Use stable, widely-available models — avoid anything that may get deprecated.
+    # anthropic/claude-3.5-sonnet was removed from OpenRouter in Nov 2026.
     model_map = {
         "openai/gpt-oss-120b":     "openai/gpt-4o-mini",
         "gemini-1.5-flash-latest": "google/gemini-flash-1.5",
         "gemini-1.5-pro-latest":   "google/gemini-pro-1.5",
     }
-    or_model = model_map.get(model, "google/gemini-flash-1.5")
+    # Default: llama-3.3-70b is free-tier friendly and reliably served on OpenRouter
+    or_model = model_map.get(model, "meta-llama/llama-3.3-70b-instruct")
     for attempt in range(MAX_ATTEMPTS):
         try:
             c = OpenAI(
