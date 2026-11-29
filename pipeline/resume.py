@@ -58,7 +58,7 @@ def resume_story(row):
             script["beats"], lcfg, ROOT / "out" / f"vo_{sid}_{channel}", raw_mp3
         )
         words_json.write_text(
-            json.dumps(words, ensure_ascii=False), encoding="utf-8"
+            json.dumps(words, ensure_ascii=False, allow_nan=False), encoding="utf-8"
         )
         starts = [start for start, _ in beats]
         cues = audio.default_cues(
@@ -104,7 +104,7 @@ def resume_story(row):
         "archetype": archetype,
     }
     (ROOT / "out" / f"{sid}_{channel}.meta.json").write_text(
-        json.dumps(metadata, ensure_ascii=False), encoding="utf-8"
+        json.dumps(metadata, ensure_ascii=False, allow_nan=False), encoding="utf-8"
     )
 
     marker = ROOT / "out" / f"{sid}_{channel}.uploaded.json"

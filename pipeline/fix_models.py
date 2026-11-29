@@ -19,7 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Preference order. Anything not returned by the probe is skipped.
 GROQ_PREFS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-GEMINI_PREFS = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.5-flash-lite"]
+GEMINI_PREFS = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash"]
 
 
 def pick(ids, prefs, contains=None):
