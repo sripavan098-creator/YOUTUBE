@@ -43,6 +43,15 @@ _KW_MAP = {
     "గూగుల్": "google technology",
     "యూట్యూబ్": "youtube smartphone screen",
     "ఆన్‌లైన్": "online digital india",
+    "యూపీఐ": "upi digital payment india",
+    "పేమెంట్": "digital payment mobile india",
+    "అమెజాన్": "amazon delivery package",
+    "ఫ్లిప్‌కార్ట్": "flipkart shopping delivery india",
+    "బ్యాంక్": "bank finance rupees india",
+    "సైబర్": "cyber security laptop",
+    "స్కామ్": "fraud scam warning",
+    "వీడియో": "video content creator",
+    "ఉద్యోగం": "job work laptop india",
     # Hindi
     "स्मार्टफोन": "smartphone india",
     "कृत्रिम बुद्धिमत्ता": "artificial intelligence technology",
@@ -56,6 +65,13 @@ _KW_MAP = {
     "पैसा": "money rupees india",
     "नौकरी": "job work laptop india",
     "शिक्षा": "education student india",
+    "यूपीआई": "upi digital payment india",
+    "भुगतान": "digital payment mobile india",
+    "अमेज़न": "amazon delivery package",
+    "बैंक": "bank finance rupees india",
+    "साइबर": "cyber security laptop",
+    "घोटाला": "fraud scam warning",
+    "वीडियो": "video content creator",
 }
 
 _CATEGORY_DEFAULTS = {
@@ -301,12 +317,29 @@ def fetch_background(
 
 
 def fetch_background_for_script(script: dict, lang: str = "en") -> str | None:
-    """Convenience: extract the best search query from a script dict."""
-    q = (
+    """Convenience: extract the best search query from a script dict.
+
+    Priority order:
+      1. image_query  — LLM already wrote this in English; use as-is
+      2. hook_text    — Telugu/Hindi; must be expanded to English before hitting APIs
+      3. first beat line — same, expand
+      4. title        — same, expand
+
+    Without expansion, Telugu/Hindi strings passed to Pixabay/Unsplash return 0 results
+    and the pipeline falls back to a generic category image (blank phone, etc.).
+    """
+    raw = (
         script.get("image_query")
         or script.get("hook_text")
         or (script.get("beats") or [{}])[0].get("line", "")
         or script.get("title", "")
     )[:80]
+    # image_query is already English; hook/beats/title need keyword expansion
+    if script.get("image_query"):
+        q = raw  # already in English — skip expansion
+    else:
+        q = _expand_query(raw, lang)
     category = script.get("category", "default")
+    # Pass q as an already-expanded English string; fetch_background will also run
+    # _expand_query on it, which is a no-op when it's already English.
     return fetch_background(q, lang=lang, category=category)
