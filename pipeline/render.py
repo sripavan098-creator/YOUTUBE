@@ -67,9 +67,9 @@ def _prep_clip(src, dst, seconds):
     short stock clip can never freeze on its last frame."""
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", str(src),
-         "-t", f"{seconds + 0.15:.2f}", "-an",
+         "-t", f"{seconds + motion.SCENE_TAIL_SECONDS:.2f}", "-an",
          "-vf", f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps={FPS}",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
          str(dst)], check=True)
 
 
@@ -86,6 +86,90 @@ def _decodable_visual(src):
     except subprocess.TimeoutExpired:
         return False
     return result.returncode == 0
+
+
+def _is_valid_video(path):
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode != 0:
+        return False
+    try:
+        duration = float(result.stdout.strip())
+    except ValueError:
+        return False
+    return math.isfinite(duration) and duration > 0.1
+
+
+def _prepare_video(src, dst, seconds):
+    dst = pathlib.Path(dst)
+    if dst.exists():
+        if _is_valid_video(dst):
+            return dst
+        dst.unlink()
+
+    if not _is_valid_video(src):
+        return None
+
+    try:
+        _prep_clip(src, dst, seconds)
+    except subprocess.CalledProcessError as error:
+        print(f"  video transcode failed for {src}: {error}", flush=True)
+
+    if dst.is_file() and _is_valid_video(dst):
+        return dst
+    dst.unlink(missing_ok=True)
+
+    source = pathlib.Path(src)
+    fallback = dst.with_name(f"{dst.stem}_source{source.suffix.lower()}")
+    shutil.copy2(source, fallback)
+    if _is_valid_video(fallback):
+        return fallback
+    fallback.unlink(missing_ok=True)
+    return None
+
+
+def _prepare_still(src, dst, seconds, motion_enabled, aggressive=False, reverse=False):
+    dst = pathlib.Path(dst)
+    if dst.exists() and not _is_valid_video(dst):
+        dst.unlink()
+    if motion_enabled:
+        made = pathlib.Path(motion.still_to_clip(
+            src, dst, seconds, aggressive=aggressive, reverse=reverse,
+        ))
+        if made.suffix.lower() == ".mp4":
+            if _is_valid_video(made):
+                return made, "video"
+            made.unlink(missing_ok=True)
+        dst.unlink(missing_ok=True)
+    else:
+        made = dst.with_suffix(pathlib.Path(src).suffix.lower())
+        shutil.copy2(src, made)
+
+    if made.is_file() and _decodable_visual(made):
+        return made, "image"
+
+    fallback = dst.with_suffix(pathlib.Path(src).suffix.lower())
+    if fallback != made:
+        shutil.copy2(src, fallback)
+        if _decodable_visual(fallback):
+            return fallback, "image"
+        fallback.unlink(missing_ok=True)
+    return None, None
+
+
+def _poster_scene(sc, index, meta, use_meta, script):
+    sc.update(
+        src="",
+        kind="poster",
+        posterText=meta[index].get("line", "") if use_meta else script.get("title", ""),
+        posterKeyword=meta[index].get("shot", "") if use_meta else "",
+    )
 
 
 def _frame_ranges(total_frames, chunk_frames=RENDER_CHUNK_FRAMES):
@@ -108,13 +192,24 @@ def _render_command(comp, output, props, frame_range=None):
 
 
 def _render_chunks(comp, output, props, audio, total_frames):
+    props_path = pathlib.Path(props)
+    props_json = props_path.read_text(encoding="utf-8")
+    assets_dir = props_path.parent
     with tempfile.TemporaryDirectory(prefix="render_chunks_") as tmp:
         temp = pathlib.Path(tmp)
+        assets_backup = temp / "assets"
+        shutil.copytree(assets_dir, assets_backup)
         chunks = []
         for index, frame_range in enumerate(_frame_ranges(total_frames)):
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            for asset in assets_backup.iterdir():
+                if asset.is_file():
+                    shutil.copy2(asset, assets_dir / asset.name)
             chunk = temp / f"chunk_{index:03d}.mp4"
+            chunk_props = temp / f"props_{index:03d}.json"
+            chunk_props.write_text(props_json, encoding="utf-8")
             subprocess.run(
-                _render_command(comp, chunk, props, frame_range),
+                _render_command(comp, chunk, chunk_props, frame_range),
                 cwd=str(REMOTION), check=True,
             )
             if not chunk.exists() or chunk.stat().st_size == 0:
@@ -165,34 +260,27 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
             print(f"  unusable visual for scene {i}; using poster", flush=True)
             src = None
         if not src:
-            sc.update(
-                src="",
-                kind="poster",
-                posterText=meta[i].get("line", "") if use_meta else script.get("title", ""),
-                posterKeyword=meta[i].get("shot", "") if use_meta else "",
-            )
+            _poster_scene(sc, i, meta, use_meta, script)
         elif str(src).lower().endswith((".mp4", ".mov", ".webm")):
-            name = f"s{i}.mp4"
-            _prep_clip(src, pub / name, e - s)
-            sc.update(src=f"a/{sid}/{channel}/{name}", kind="video")
-        else:
-            if os.getenv("MOTION_STILLS", "1") == "1":
-                made = motion.still_to_clip(
-                    src,
-                    pub / f"s{i}.mp4",
-                    e - s,
-                    aggressive=(i == 0),
-                    reverse=(i % 2 == 1),
-                )
-                name = pathlib.Path(made).name
+            prepared = _prepare_video(src, pub / f"s{i}.mp4", e - s)
+            if prepared:
                 sc.update(
-                    src=f"a/{sid}/{channel}/{name}",
-                    kind="video" if name.endswith(".mp4") else "image",
+                    src=f"a/{sid}/{channel}/{prepared.name}",
+                    kind="video",
                 )
             else:
-                name = f"s{i}.jpg"
-                shutil.copy(src, pub / name)
-                sc.update(src=f"a/{sid}/{channel}/{name}", kind="image")
+                _poster_scene(sc, i, meta, use_meta, script)
+        else:
+            made, kind = _prepare_still(
+                src, pub / f"s{i}.mp4", e - s,
+                motion_enabled=os.getenv("MOTION_STILLS", "1") == "1",
+                aggressive=(i == 0),
+                reverse=(i % 2 == 1),
+            )
+            if made:
+                sc.update(src=f"a/{sid}/{channel}/{made.name}", kind=kind)
+            else:
+                _poster_scene(sc, i, meta, use_meta, script)
         if use_meta:
             b = meta[i]
             sc["role"] = b.get("role") or ("hook" if i == 0 else "fact")
@@ -205,6 +293,14 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
             if i and b.get("stat"):
                 sc["stat"] = str(b["stat"])
         scenes.append(sc)
+
+    for i, scene in enumerate(scenes):
+        if scene["kind"] != "video":
+            continue
+        scene_path = pub / pathlib.Path(scene["src"]).name
+        if not _is_valid_video(scene_path):
+            scene_path.unlink(missing_ok=True)
+            _poster_scene(scene, i, meta, use_meta, script)
 
     props = {
         "lang": lcfg["lang"],
@@ -225,8 +321,17 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
     props["handle"] = lcfg.get("handle", "")
     props["mascot"] = {"size": 96, "opacity": 0.9, "show": True, "cap": True}
     props["endCard"] = True
+    def _clean_json(v):
+        if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+            return 0
+        if isinstance(v, dict):
+            return {k: _clean_json(val) for k, val in v.items()}
+        if isinstance(v, list):
+            return [_clean_json(val) for val in v]
+        return v
+
     props_file = pub / "props.json"
-    props_file.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
+    props_file.write_text(json.dumps(_clean_json(props), ensure_ascii=False, allow_nan=False), encoding="utf-8")
 
     out = ROOT / "out" / f"{sid}_{channel}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)

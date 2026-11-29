@@ -6,6 +6,7 @@ import subprocess
 
 
 FPS = 30
+SCENE_TAIL_SECONDS = 1.0
 
 
 def still_to_clip(src, dst, seconds, aggressive=False, reverse=False):
@@ -24,9 +25,9 @@ def still_to_clip(src, dst, seconds, aggressive=False, reverse=False):
         subprocess.run(
             [
                 "ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(src),
-                "-vf", vf, "-t", f"{seconds + 0.15:.2f}", "-an",
+                "-vf", vf, "-t", f"{seconds + SCENE_TAIL_SECONDS:.2f}", "-an",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-                "-pix_fmt", "yuv420p", str(dst),
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst),
             ],
             check=True,
         )
