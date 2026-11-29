@@ -22,7 +22,7 @@ COMPOSITIONS = {
 FPS = 30
 TAIL = 0.6          # must match calculateMetadata in remotion/src/Root.tsx
 FALLBACK_CUT = 4.0  # seconds per scene when no beat timings are supplied (long-form)
-RENDER_CHUNK_FRAMES = 30
+RENDER_CHUNK_FRAMES = 150
 
 
 def npx_bin():
@@ -197,6 +197,11 @@ def _render_chunks(comp, output, props, audio, total_frames):
     assets_dir = props_path.parent
     with tempfile.TemporaryDirectory(prefix="render_chunks_") as tmp:
         temp = pathlib.Path(tmp)
+        remotion_tmp = temp / "remotion_tmp"
+        remotion_tmp.mkdir()
+        remotion_env = os.environ.copy()
+        for key in ("TMPDIR", "TMP", "TEMP"):
+            remotion_env[key] = str(remotion_tmp)
         assets_backup = temp / "assets"
         shutil.copytree(assets_dir, assets_backup)
         chunks = []
@@ -210,7 +215,7 @@ def _render_chunks(comp, output, props, audio, total_frames):
             chunk_props.write_text(props_json, encoding="utf-8")
             subprocess.run(
                 _render_command(comp, chunk, chunk_props, frame_range),
-                cwd=str(REMOTION), check=True,
+                cwd=str(REMOTION), check=True, env=remotion_env,
             )
             if not chunk.exists() or chunk.stat().st_size == 0:
                 raise RuntimeError(f"Remotion produced no frames for {frame_range}")

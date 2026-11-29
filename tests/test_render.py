@@ -108,10 +108,10 @@ class RenderVisualTests(unittest.TestCase):
             [(0, 179), (180, 359), (360, 400)],
         )
 
-    def test_default_render_chunks_are_limited_to_one_second(self):
+    def test_default_render_chunks_are_limited_to_five_seconds(self):
         self.assertEqual(
-            render._frame_ranges(61),
-            [(0, 29), (30, 59), (60, 60)],
+            render._frame_ranges(301),
+            [(0, 149), (150, 299), (300, 300)],
         )
 
     def test_each_render_chunk_gets_a_fresh_props_file(self):
@@ -125,9 +125,16 @@ class RenderVisualTests(unittest.TestCase):
             audio = root / "audio.mp3"
             props_paths = []
             scene_clip_present = []
+            remotion_temp_dirs = []
 
             def run(command, **kwargs):
                 if command[1:3] == ["remotion", "render"]:
+                    env = kwargs["env"]
+                    remotion_tmp = pathlib.Path(env["TMPDIR"])
+                    self.assertTrue(remotion_tmp.is_dir())
+                    self.assertEqual(env["TMP"], str(remotion_tmp))
+                    self.assertEqual(env["TEMP"], str(remotion_tmp))
+                    remotion_temp_dirs.append(remotion_tmp)
                     scene_clip_present.append(scene_clip.is_file())
                     props_arg = next(arg for arg in command if arg.startswith("--props="))
                     props_path = pathlib.Path(props_arg.removeprefix("--props="))
@@ -144,12 +151,13 @@ class RenderVisualTests(unittest.TestCase):
                     pathlib.Path(command[-1]).write_bytes(b"rendered")
 
             with patch.object(render.subprocess, "run", side_effect=run):
-                render._render_chunks("GuluShort", output, props, audio, 31)
+                render._render_chunks("GuluShort", output, props, audio, 151)
 
             self.assertEqual(len(props_paths), 2)
             self.assertNotEqual(props_paths[0], props_paths[1])
             self.assertEqual(scene_clip_present, [True, True])
             self.assertTrue(output.is_file())
+            self.assertTrue(all(not path.exists() for path in remotion_temp_dirs))
 
 
 if __name__ == "__main__":
