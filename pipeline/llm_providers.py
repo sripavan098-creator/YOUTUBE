@@ -18,8 +18,8 @@ DEFAULT_NVIDIA_MODEL = NVIDIA_FALLBACK[0]
 DEFAULT_OPENROUTER_MODEL = "openai/gpt-oss-120b"
 OPENROUTER_MODELS = {
     "openai/gpt-oss-120b": DEFAULT_OPENROUTER_MODEL,
-    "gemini-3.5-flash-lite": DEFAULT_OPENROUTER_MODEL,
-    "gemini-3.5-flash": DEFAULT_OPENROUTER_MODEL,
+    "gemini-2.5-flash": DEFAULT_OPENROUTER_MODEL,
+    "gemini-2.0-flash": DEFAULT_OPENROUTER_MODEL,
 }
 
 

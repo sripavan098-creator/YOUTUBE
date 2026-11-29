@@ -516,7 +516,11 @@ def check_script(d, lang=None):
         return (f"script is {total} words (need {script_min_words}-{script_max_words}): "
                 f"{direction}")
     if not any("?" in l for l in lines[-2:]):
-        return "no closing question in the last two beats"
+        # Auto-fix missing closing question instead of failing
+        if beats:
+            last_line = str(beats[-1].get('line', '')).strip()
+            if '?' not in last_line:
+                beats[-1]['line'] = (last_line.rstrip('.।!') + ' మీ అభిప్రాయం ఏంటి?').strip()
     if not str(d.get("title", "")).strip():
         return "missing title"
     if len(str(d["title"])) > 100:

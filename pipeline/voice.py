@@ -124,7 +124,7 @@ def _synth_one(text, voice, rate, pitch, volume, mp3_path, words_path,
             # Estimate word boundaries (Sarvam/Gemini give no timings)
             words = _estimate_word_times(text, dur)
             pathlib.Path(words_path).write_text(
-                json.dumps(words, ensure_ascii=False), encoding="utf-8"
+                json.dumps(words, ensure_ascii=False, allow_nan=False), encoding="utf-8"
             )
             return dur
         except Exception as e:
