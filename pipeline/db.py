@@ -1,5 +1,6 @@
 import pathlib
 import sqlite3
+import json
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DB = sqlite3.connect(ROOT / "engine.db", check_same_thread=False)
@@ -15,6 +16,8 @@ CREATE TABLE IF NOT EXISTS stories(
     yt_video_id TEXT, privacy TEXT DEFAULT 'private',
     status TEXT DEFAULT 'new',
     ig_caption TEXT,
+    resume_angle TEXT,
+    resume_script TEXT,
     UNIQUE(channel, url));
 CREATE TABLE IF NOT EXISTS igq(
     id INTEGER PRIMARY KEY,
@@ -53,11 +56,47 @@ try:
     DB.commit()
 except Exception:
     pass
+for _column in ("resume_angle", "resume_script"):
+    try:
+        DB.execute(f"ALTER TABLE stories ADD COLUMN {_column} TEXT")
+        DB.commit()
+    except sqlite3.OperationalError as _error:
+        if "duplicate column name" not in str(_error).lower():
+            raise
 
 
 def set_caption(sid, caption):
     DB.execute("UPDATE stories SET ig_caption=? WHERE id=?", (caption, sid))
     DB.commit()
+
+
+def set_resume_data(sid, angle=None, script=None):
+    """Persist production inputs so failed stories can resume without re-angling."""
+    updates = []
+    values = []
+    if angle is not None:
+        updates.append("resume_angle=?")
+        values.append(json.dumps(angle, ensure_ascii=False))
+    if script is not None:
+        updates.append("resume_script=?")
+        values.append(json.dumps(script, ensure_ascii=False))
+    if not updates:
+        return
+    values.append(sid)
+    DB.execute(
+        f"UPDATE stories SET {', '.join(updates)} WHERE id=?",
+        values,
+    )
+    DB.commit()
+
+
+def resume_data(sid):
+    row = DB.execute(
+        "SELECT resume_angle, resume_script FROM stories WHERE id=?", (sid,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"story {sid} not found")
+    return tuple(json.loads(value) if value else None for value in row)
 
 
 def set_produced(sid, layout, angle_id, video_path, yt_video_id, privacy):

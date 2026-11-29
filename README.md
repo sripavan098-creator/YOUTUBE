@@ -15,12 +15,18 @@ python -m pipeline.doctor     # lists exactly what is still missing
 python -m pipeline.main --now # one batch: 8 Shorts -> out/
 ```
 
+LLM providers are tried in fallback order only when their API key is configured.
+Ollama is opt-in (`OLLAMA_ENABLED=1`) and is included only when its local health check succeeds.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `python -m pipeline.main --now` | One morning batch (fetch, angles, review, render, upload) |
-| `python -m pipeline.main --now --only te` | Generate only Telugu for this batch; other runs are unchanged |
+| `python -m pipeline.main --now` | One batch for both channels |
+| `python -m pipeline.main --now --only te` | Generate only Telugu for this batch |
+| `python -m pipeline.main --now --only hi` | Generate only Hindi for this batch |
+| `python -m pipeline.resume --only te` | Resume failed Telugu stories from saved production data |
+| `python -m pipeline.resume --only te --limit 1` | Resume at most one failed Telugu story |
 | `python -m pipeline.main --ig` | Post any Reels whose slot has arrived |
 | `python -m pipeline.main --longform` | Build the weekly long-form for each channel |
 | `python -m pipeline.main --replay` | Promote the private backlog after the API audit clears |
@@ -28,6 +34,9 @@ python -m pipeline.main --now # one batch: 8 Shorts -> out/
 | `python -m pipeline.main` | Daemon: 06:00 daily, long-form Tue/Fri, IG pump every 15 min |
 | `python -m pipeline.doctor` | Preflight checks |
 | `python pipeline/publish_ig.py <video_path> <lang> [caption]` | Queue one Reel through the Make.com webhook |
+
+`pipeline.resume` can render missing media, upload to YouTube, update the story status, and
+queue Instagram; it is not a dry-run command.
 
 The standalone Instagram publisher requires `MAKE_IG_WEBHOOK_URL` in `.env`. It uploads
 the video to a temporary public host so Make.com can fetch it. Scheduled pipeline posts

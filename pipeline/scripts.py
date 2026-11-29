@@ -27,7 +27,7 @@ HOOK_MAX_WORDS = R.MAX_HOOK_WORDS
 HOOK_MAX_SECONDS = R.MAX_HOOK_SEC
 HOOK_CARD_MIN_WORDS = 2
 HOOK_CARD_MAX_WORDS = 5
-BEAT_MIN_WORDS = 5
+BEAT_MIN_WORDS = R.MIN_BEAT_WORDS
 BEAT_MAX_WORDS = R.MAX_BEAT_WORDS
 MIN_BEATS = 6
 MAX_BEATS = 9
@@ -103,8 +103,9 @@ stakes, force shock, or repeat the same point to fill time.
 
 LANGUAGE (the most important rule):
 {style}
-Every line must be written ONLY in the native script. No Latin letters at all. Product and
-company names are written the way people say them, in native script.
+Write in the native script. Common spoken Telugu loanwords with established spellings are
+valid in Telugu; do not force unusual transliterations. Product and company names are written
+the way people say them, in native script.
 
 Return STRICT JSON:
 {{
@@ -174,8 +175,11 @@ STYLE:
 - Use ONLY facts from KEY_FACTS and SOURCE. Never invent numbers, quotes or dates.
 - 'shot' is a PHOTO search: a concrete, photogenic subject that matches the
   line, such as "smartphone in hand", "indian street night", "server room", "stock market
-  screen", "student laptop". No abstract words, no brand names, no people's names. Add
-  "india" when a local feel helps. Never repeat a shot query.
+  screen", "student laptop". Never use abstract or mental-state adjectives/verbs in shot
+  descriptions (e.g., "thinking", "worried", "hopeful", "planning"). Always describe
+  concrete, visible objects, settings, or physical actions (e.g., "finance minister speaking
+  at podium", "close-up of Indian rupee notes and budget chart"). No brand names or people's
+  names. Add "india" when a local feel helps. Never repeat a shot query.
 
 Return ONLY raw JSON. No markdown, no code fences."""
 
@@ -288,10 +292,44 @@ def _extract_json(text):
     if t.startswith("```"):
         t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
         t = re.sub(r"\s*```\s*$", "", t)
-    start, end = t.find("{"), t.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("no JSON object in model output")
-    return json.loads(t[start:end + 1])
+    try:
+        parsed = json.loads(t)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    start = None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index, char in enumerate(t):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+            if depth == 0 and start is not None:
+                try:
+                    parsed = json.loads(t[start:index + 1])
+                except json.JSONDecodeError:
+                    start = None
+                    continue
+                if isinstance(parsed, dict):
+                    return parsed
+                start = None
+    raise ValueError("no valid JSON object in model output")
 
 
 _RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -384,28 +422,22 @@ def _gemini(system, prompt, model, temperature=0.7, timeout=60):
 
 
 def _providers(cfg):
-    """Return (fn, model) pairs.
+    """Return providers in fallback order so validators can reject bad responses."""
+    from pipeline.api_resilience import active_providers
 
-    The first pair uses our resilient multi-provider llm() wrapper which
-    automatically cascades through Groq → Gemini → OpenRouter → Together → Ollama.
-    The model name is passed through for Groq/Gemini selection; the resilience
-    layer maps it to equivalents on other providers automatically.
-    """
-    from pipeline.api_resilience import llm as _resilient_llm
+    available = dict(active_providers())
+    candidates = []
+    if "groq" in available:
+        candidates.append(("groq", _groq, cfg["model_primary"]))
+    if "gemini" in available:
+        candidates.append(("gemini", _gemini, cfg["model_fallback"]))
+        if cfg.get("model_fallback2"):
+            candidates.append(("gemini", _gemini, cfg["model_fallback2"]))
 
-    # Wrap the resilient caller so it matches the (system, prompt, model, temp) signature
-    def _resilient(system, prompt, model, temp=0.75):
-        return _resilient_llm(
-            system, prompt, model, temp,
-            gemini_model=cfg.get("model_fallback"),
-        )
-
-    primary = [(_resilient, cfg["model_primary"])]
-    # Keep original direct providers as final fallbacks in case resilience layer itself errors
-    fallbacks = [(_groq, cfg["model_primary"]), (_gemini, cfg["model_fallback"])]
-    if cfg.get("model_fallback2"):
-        fallbacks.append((_gemini, cfg["model_fallback2"]))
-    return primary + fallbacks
+    for name, fn in available.items():
+        if name not in {"groq", "gemini"}:
+            candidates.append((name, fn, cfg["model_primary"]))
+    return candidates
 
 
 def _dump(tag, text):
@@ -457,8 +489,9 @@ def check_script(d, lang=None):
         if not isinstance(b, dict) or not str(b.get("line", "")).strip():
             return f"beat {i} has no line"
         n = len(b["line"].split())
-        if n < BEAT_MIN_WORDS or n > BEAT_MAX_WORDS:
-            return f"beat {i} has {n} words (need {BEAT_MIN_WORDS}-{BEAT_MAX_WORDS})"
+        beat_min_words = R.beat_min_words(lang)
+        if n < beat_min_words or n > BEAT_MAX_WORDS:
+            return f"beat {i} has {n} words (need {beat_min_words}-{BEAT_MAX_WORDS})"
         shot = str(b.get("shot", "")).strip().lower()
         if not shot:
             return f"beat {i} has no shot"
@@ -471,8 +504,9 @@ def check_script(d, lang=None):
         return (f"hook is {hook_words} words (need <={HOOK_MAX_WORDS}, "
                 f"it must be spoken in {HOOK_MAX_SECONDS} s)")
     total = sum(len(l.split()) for l in lines)
-    if not (SCRIPT_MIN_WORDS <= total <= SCRIPT_MAX_WORDS):
-        return f"script is {total} words (need {SCRIPT_MIN_WORDS}-{SCRIPT_MAX_WORDS})"
+    script_min_words, script_max_words = R.total_word_range(lang)
+    if not (script_min_words <= total <= script_max_words):
+        return f"script is {total} words (need {script_min_words}-{script_max_words})"
     if not any("?" in l for l in lines[-2:]):
         return "no closing question in the last two beats"
     if not str(d.get("title", "")).strip():
@@ -516,10 +550,10 @@ def propose_angles(story, cfg):
         prompt += "\nTRENDING_SEARCH: " + ", ".join(story["trend_hits"][:3])
     errors = []
     slug = _slug(story["title"])
-    for fn, model in _providers(cfg):
+    for provider, fn, model in _providers(cfg):
         raw = ""
         try:
-            print(f"  angles via {model}...", flush=True)
+            print(f"  angles via {provider} ({model})...", flush=True)
             raw = fn(SYS_ANGLES, prompt, model, 0.8)
             angles = _extract_json(raw).get("angles", [])
             reason = _check_angles(angles)
@@ -529,11 +563,11 @@ def propose_angles(story, cfg):
                     a["angle_id"] = chr(65 + i)
                 return angles
             _dump(f"{slug}_angles_{model.replace('/', '-')}", raw)
-            errors.append(f"{model}: {reason}")
+            errors.append(f"{provider}/{model}: {reason}")
         except Exception as e:
             if raw:
                 _dump(f"{slug}_angles_{model.replace('/', '-')}", raw)
-            errors.append(f"{model}: {e}")
+            errors.append(f"{provider}/{model}: {e}")
     raise RuntimeError("angle generation failed -> " + " | ".join(errors))
 
 
@@ -546,8 +580,14 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
         effective_archetype = archetype
     archetype = effective_archetype
 
-    system = SYS_WRITE.format(lang_name=LANG_NAME.get(lcfg["lang"], lcfg["lang"]),
-                              style=LANG_STYLE.get(lcfg["lang"], ""),
+    lang = lcfg["lang"]
+    beat_min_words = R.beat_min_words(lang)
+    script_min_words, script_max_words = R.total_word_range(lang)
+    style = LANG_STYLE.get(lang, "")
+    if lang == "te":
+        style = style.replace("5-6 short words", "3-6 short words")
+    system = SYS_WRITE.format(lang_name=LANG_NAME.get(lang, lang),
+                              style=style,
                               brand=lcfg["brand"], audience=lcfg["audience"].replace("_", " "),
                               editorial_identity=lcfg.get("editorial_identity", lcfg["audience"]),
                               archetype=f"{archetype}: {HOOK_ARCHETYPES.get(archetype, '')}",
@@ -556,9 +596,11 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                               hook_card_min_words=HOOK_CARD_MIN_WORDS,
                               hook_card_max_words=HOOK_CARD_MAX_WORDS,
                               min_beats=MIN_BEATS, max_beats=MAX_BEATS,
-                              beat_min_words=BEAT_MIN_WORDS, beat_max_words=BEAT_MAX_WORDS,
-                              script_min_words=SCRIPT_MIN_WORDS,
-                              script_max_words=SCRIPT_MAX_WORDS)
+                              beat_min_words=beat_min_words, beat_max_words=BEAT_MAX_WORDS,
+                              total_min_words=script_min_words,
+                              total_max_words=script_max_words,
+                              script_min_words=script_min_words,
+                              script_max_words=script_max_words)
     base = (_story_prompt(story) +
             f"\n\nANGLE: {angle['take']}\nHOOK_IDEA (translate the energy, not the words): "
             f"{angle.get('hook_idea', '')}\nKEY_FACTS:\n" +
@@ -571,12 +613,13 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
         base += "\n\nEDITOR NOTE: " + note
     errors = []
     slug = _slug(story["title"]) + "_" + lcfg["lang"]
-    for fn, model in _providers(cfg):
+    for provider, fn, model in _providers(cfg):
         feedback = ""
         for attempt in range(2):
             raw = ""
             try:
-                print(f"  script [{lcfg['lang']}] via {model} try {attempt + 1}...", flush=True)
+                print(f"  script [{lcfg['lang']}] via {provider} ({model}) "
+                      f"try {attempt + 1}...", flush=True)
                 raw = fn(system, base + feedback, model, 0.75)
                 data = _extract_json(raw)
                 reason = check_script(data, lcfg.get("lang"))
@@ -606,11 +649,11 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                 feedback = (f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {reason}. "
                             f"Fix exactly that and return the full JSON again.")
                 _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)
-                errors.append(f"{model}#{attempt + 1}: {reason}")
+                errors.append(f"{provider}/{model}#{attempt + 1}: {reason}")
             except Exception as e:
                 if raw:
                     _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)
-                errors.append(f"{model}#{attempt + 1}: {e}")
+                errors.append(f"{provider}/{model}#{attempt + 1}: {e}")
                 break
     raise RuntimeError("script writing failed -> " + " | ".join(errors))
 

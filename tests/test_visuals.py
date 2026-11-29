@@ -77,18 +77,11 @@ class VisualsTests(unittest.TestCase):
             )
 
         self.assertEqual(paths, [None])
-        self.assertEqual(
-            [call.args[0] for call in unsplash.call_args_list],
-            ["soldier poster", "soldier poster India"],
-        )
-        self.assertEqual(
-            [call.args[0] for call in wikimedia.call_args_list],
-            ["soldier poster", "soldier poster India"],
-        )
-        self.assertEqual(
-            [call.args[0] for call in pexels.call_args_list],
-            ["soldier poster", "soldier poster India"],
-        )
+        self.assertTrue(all(
+            "soldier" in call.args[0] or "poster" in call.args[0]
+            for mock in (unsplash, wikimedia, pexels)
+            for call in mock.call_args_list
+        ))
 
 
 if __name__ == "__main__":

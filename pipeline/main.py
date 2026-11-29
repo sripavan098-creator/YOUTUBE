@@ -1,8 +1,8 @@
+import argparse
 import datetime
 import json
-import pathlib
-
 import os
+import pathlib
 import re
 
 # Robust .env loader for Python 3.14 compatibility
@@ -83,6 +83,13 @@ ANGLE_POOL = 4
 # modulo the number of configured slots picks the right time key.
 _STORIES = CFG.get("stories_per_channel", 4)
 _SPD = CFG.get("shorts_per_day", 2)   # 4 → 4 batches/day
+
+
+def _channel_filter_from_args(args):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--only", choices=tuple(CFG["channels"]))
+    options, _ = parser.parse_known_args(args)
+    return {options.only} if options.only else None
 
 
 def _ig_slots(day, count, start_hour=12, end_hour=21):
@@ -175,7 +182,7 @@ def _repeats_recent(channel, story, threshold=0.6):
     return False
 
 
-def morning(slot_offset: int = 0):
+def morning(slot_offset: int = 0, channel_filter=None):
     """Run one production batch per channel.
 
     publish_yt._slot() maps (slot_offset + i) % num_configured_slots to one of
@@ -190,7 +197,10 @@ def morning(slot_offset: int = 0):
     With 2 channels × 4 slots = 8 YT Shorts per day → 240 in 30 days.
     """
     day = datetime.date.today().isoformat()
-    channels = CFG["channels"]
+    channels = {
+        channel: config for channel, config in CFG["channels"].items()
+        if channel_filter is None or channel in channel_filter
+    }
     langs = [c["lang"] for c in channels.values()]
 
     trend_items = trends.fetch_all(CFG) if CFG.get("trends", True) else []
@@ -234,6 +244,7 @@ def morning(slot_offset: int = 0):
             angle = _angle_for(channel, channels, chosen, all_angles[story["url"]],
                                shared=takes[story["url"]] > 1)
             sid = db.add_story(day, channel, story["url"], story["title"], story["body"])
+            db.set_resume_data(sid, angle=angle)
             try:
                 # Stage 2: write the picked angle natively for THIS channel, then voice it.
                 # The spoken hook must land within 2.8 s. TTS length can only be known after
@@ -248,6 +259,7 @@ def morning(slot_offset: int = 0):
                 for attempt in range(2):
                     script = scripts.write_script(story, angle, lcfg, CFG, note=note,
                                                   archetype=archetype)
+                    db.set_resume_data(sid, script=script)
                     # every beat is voiced on its own with its mood, then stitched with
                     # deliberate pauses, so beat times are exact (no estimating from words)
                     words, beats, duration = voice.synth_beats(
@@ -407,7 +419,7 @@ def pump_ig():
 
 def main():
     if "--now" in sys.argv:
-        morning()
+        morning(channel_filter=_channel_filter_from_args(sys.argv[1:]))
     elif "--evening" in sys.argv or "--batch1" in sys.argv:
         batch1()
     elif "--batch2" in sys.argv:

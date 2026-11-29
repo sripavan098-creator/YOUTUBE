@@ -1,10 +1,11 @@
 """Rate-limit circuit breakers + deterministic beat normalisation."""
 import math, os, re, time
 
+from pipeline import retention as R
+
 MAX_BEATS = 9
 MAX_WORDS = 9
 MAX_HOOK = 6
-MIN_TOTAL = 55
 
 FILLER = {
     "hi": ["बहुत", "ही", "भी", "तो", "बस", "कुछ", "और", "यही", "वही", "अब", "ज़रा", "सच", "असल"],
@@ -108,12 +109,13 @@ def normalize(d, lang):
         log.append("beat " + str(bi) + " split " + str(n) + "w into " + str(len(chunks)))
 
     total = sum(len(str(b.get("line", "")).split()) for b in out)
+    min_total = R.total_word_range(lang)[0]
     for b in out:
         w = str(b.get("line", "")).split()
         if len(w) <= MAX_WORDS:
             continue
         kept, dropped = _trim(w, MAX_WORDS, lang)
-        if dropped and total - dropped >= MIN_TOTAL:
+        if dropped and total - dropped >= min_total:
             b["line"] = " ".join(kept)
             total -= dropped
             log.append("trimmed " + str(dropped) + "w")

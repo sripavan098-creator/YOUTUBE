@@ -9,8 +9,12 @@ MAX_HOOK_SEC = 2.8
 MAX_HOOK_WORDS = 6
 MAX_BEAT_SEC = 4.0
 MAX_BEAT_WORDS = 9
+MIN_BEAT_WORDS = 5
 BEATS_RANGE = (6, 9)
 TOTAL_WORDS = (50, 80)
+LANGUAGE_WORD_RANGES = {
+    "te": {"beat_min": 3, "total": (35, 80)},
+}
 
 SECOND_PERSON = [
     "మీరు", "మీ", "నీ", "మీకు", "నీకు",
@@ -38,6 +42,12 @@ ABSTRACT_SHOT = {
     "concept", "idea", "future", "technology", "innovation", "abstract",
     "background", "business", "success", "problem", "solution", "impact",
     "market", "economy", "growth", "digital", "data", "security", "war",
+    "thinking", "worried", "hopeful", "planning", "concerned", "anxious",
+    "dreaming", "believing",
+}
+TELUGU_LOANWORDS = {
+    "ట్విస్ట్", "స్క్రీన్", "ఫోన్", "యాప్", "యాప్స్", "అప్‌డేట్", "అప్డేట్",
+    "లింక్", "గూగుల్", "స్మార్ట్‌ఫోన్", "లాగిన్", "పాస్‌వర్డ్", "వీడియో",
 }
 BAD_VISUAL = (
     "map", "atlas", "flag", "emblem", "coat of arms", "war", "soldier",
@@ -86,6 +96,8 @@ def gibberish_tokens(text, lang):
         token = raw.strip(_STRIP)
         if not token or re.search(r"[A-Za-z0-9]", token):
             continue
+        if lang == "te" and token.casefold() in TELUGU_LOANWORDS:
+            continue
         virama_count = token.count(virama)
         consonant_count = sum(1 for char in token if consonant(char))
         matra_count = sum(1 for char in token if matra(char))
@@ -98,6 +110,14 @@ def gibberish_tokens(text, lang):
 
 def est_sec(line, lang):
     return len(str(line).split()) / WPS.get(lang, 2.6)
+
+
+def beat_min_words(lang):
+    return LANGUAGE_WORD_RANGES.get(lang, {}).get("beat_min", MIN_BEAT_WORDS)
+
+
+def total_word_range(lang):
+    return LANGUAGE_WORD_RANGES.get(lang, {}).get("total", TOTAL_WORDS)
 
 
 def _has_stake(line):
@@ -140,8 +160,12 @@ def gates(script, lang):
             return f"hook opens with filler '{greeting}'; start mid-conflict"
 
     shots = set()
+    min_words = beat_min_words(lang)
     for index, beat in enumerate(beats):
         words = len(lines[index].split())
+        if words < min_words:
+            return (f"beat {index} has {words} words "
+                    f"(need {min_words}-{MAX_BEAT_WORDS})")
         if words > MAX_BEAT_WORDS:
             return (f"beat {index} is {words} words (max {MAX_BEAT_WORDS}); "
                     f"it would hold one shot {est_sec(lines[index], lang):.1f}s")
@@ -156,8 +180,9 @@ def gates(script, lang):
         shots.add(query)
 
     total = sum(len(line.split()) for line in lines)
-    if not (TOTAL_WORDS[0] <= total <= TOTAL_WORDS[1]):
-        return f"script is {total} words (need {TOTAL_WORDS[0]}-{TOTAL_WORDS[1]})"
+    total_min, total_max = total_word_range(lang)
+    if not (total_min <= total <= total_max):
+        return f"script is {total} words (need {total_min}-{total_max})"
     if not any(beat.get("stat") for beat in beats[1:]):
         return "no number card: one beat must carry a real number/amount as 'stat'"
     if "?" not in " ".join(lines[-2:]):
@@ -317,19 +342,22 @@ RETENTION LAW (hard-validated; violations are auto-rejected):
 - Hook: <=6 words, spoken under 2.8s, opens mid-conflict. MUST contain one of: second person
   (మీరు / आप / your), a real number or ₹ amount, a threat word, or a question. Never a
   greeting, never "this video", never a topic summary.
-- Every beat: <=9 words (target 5-8). One beat = one shot. Anything over 4 spoken seconds is
+- Every beat: {beat_min_words}-9 words (target {beat_min_words}-8). One beat = one shot. Anything over 4 spoken seconds is
   rejected, because holding one image that long is where viewers swipe.
-- 6-9 beats, 50-80 words total. One middle beat role="rehook". Last beat is a question that
+- 6-9 beats, {total_min_words}-{total_max_words} words total. One middle beat role="rehook". Last beat is a question that
   echoes the hook so the video loops.
 - At least one beat carries "stat": a real number or ₹ amount from KEY_FACTS. Prefer an
   absolute amount the viewer feels (₹2 more per bottle) over a vague percentage.
 - "shot": 2-4 words naming a VISIBLE OBJECT matching its own line ("water bottle label",
   "lab test tubes", "price tag rupees", "phone screen settings"). Never abstract words
-  (market, future, security, impact), never maps, flags, war, posters, vintage art,
-  interiors, logos or currency. Never repeat a shot.
-- LANGUAGE: native script, but keep technical terms, acronyms and brands in Latin exactly as
-  a real tech creator writes them: FSSAI, Bromate, Polyacrylamide, AI, Google. NEVER invent a
-  native-script spelling of an English word — that is auto-rejected.
+  (market, future, security, impact), never mental-state adjectives/verbs like thinking,
+  worried, hopeful, or planning. Describe only visible objects, settings, or physical
+  actions (e.g. "finance minister speaking at podium", "close-up of Indian rupee notes and
+  budget chart"). Never maps, flags, war, posters, vintage art, interiors, logos or currency.
+  Never repeat a shot.
+- LANGUAGE: native script. Keep unfamiliar technical terms and acronyms in Latin, but common
+  spoken Telugu loanwords with established spellings (e.g. ట్విస్ట్, స్క్రీన్, ఫోన్) are valid.
+  Do not invent unusual spellings for unfamiliar English terms.
 - "cta_screen": <=9 words promising a CONCRETE asset ("ఆ 5 బ్రాండ్ల లిస్ట్ — బయో లింక్",
   "ब्रांड लिस्ट — Bio लिंक"). Never "follow daily". Add "cta_screen" to the JSON.
 """

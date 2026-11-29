@@ -299,6 +299,35 @@ def _pexels_video(q, used, dest):
 
 # ---------------------------------------------------------------- public
 
+_SYNONYMS = {
+    "court": ["courtroom justice", "gavel law books", "lawyer courtroom"],
+    "judge": ["gavel justice", "law books courtroom"],
+    "pillar": ["ancient stone columns", "temple pillars india"],
+    "column": ["ancient stone columns", "temple pillars india"],
+    "hill": ["mountain landscape india", "hill valley green"],
+    "mountain": ["mountain landscape india", "hill valley green"],
+    "police": ["police station india", "law enforcement officer"],
+    "parliament": ["government building india", "democracy voting"],
+    "money": ["indian rupee notes", "cash coins india"],
+    "phone": ["smartphone in hand", "mobile phone screen"],
+}
+
+
+def _query_ladder(query):
+    """Try the exact subject first, then concise subject-specific alternatives."""
+    candidates = [query]
+    words = query.split()
+    if len(words) > 2:
+        candidates.append(" ".join(words[:-1]))
+    lowered = query.casefold()
+    for term, alternatives in _SYNONYMS.items():
+        if term in lowered:
+            candidates.extend(alternatives)
+    if query.strip() and "india" not in lowered:
+        candidates.append(f"{query} India")
+    return list(dict.fromkeys(candidate for candidate in candidates if candidate.strip()))
+
+
 def fetch_shots(keywords, dest_dir):
     """Return one unique local media path per keyword, or None for a designed scene.
 
@@ -312,14 +341,8 @@ def fetch_shots(keywords, dest_dir):
 
     for i, q in enumerate(keywords):
         dest = dest_dir / str(i)
-        # Preserve the subject in every retry. A generic stock image is worse than
-        # a designed poster that visibly carries the spoken line.
-        ladder = [q]
-        if q.strip() and "india" not in q.casefold():
-            ladder.append(f"{q} India")
-
         got = None
-        for query in ladder:
+        for query in _query_ladder(q):
             for fn in (_unsplash_photo, _wikimedia_photo, _pexels_video):
                 try:
                     got = fn(query, used, dest)
