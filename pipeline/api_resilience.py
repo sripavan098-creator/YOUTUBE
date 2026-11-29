@@ -201,31 +201,37 @@ def _call_gemini(system: str, prompt: str, model: str, temp: float) -> str:
     keys = gemini_keys()
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY configured")
+    candidate_models = list(dict.fromkeys([model, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"]))
     for key in keys:
-        for attempt in range(MAX_ATTEMPTS):
-            try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    headers={"x-goog-api-key": key},
-                    json={"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}],
-                          "generationConfig": {"responseMimeType": "application/json",
-                                               "temperature": temp}},
-                    timeout=90)
-                if r.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
-                    wait = _jitter(BASE_DELAY, attempt)
-                    print(f"  Gemini {r.status_code} → retry in {wait:.1f}s", flush=True)
-                    time.sleep(wait)
-                    continue
-                r.raise_for_status()
-                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
-            except requests.HTTPError as e:
-                code = _status_code(e)
-                if code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
-                    wait = _jitter(BASE_DELAY, attempt)
-                    print(f"  Gemini HTTP {code} → retry in {wait:.1f}s", flush=True)
-                    time.sleep(wait)
-                else:
-                    raise
+        for active_model in candidate_models:
+            for attempt in range(MAX_ATTEMPTS):
+                try:
+                    r = requests.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent",
+                        headers={"x-goog-api-key": key},
+                        json={"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}],
+                              "generationConfig": {"responseMimeType": "application/json",
+                                                   "temperature": temp}},
+                        timeout=90)
+                    if r.status_code == 404:
+                        break
+                    if r.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
+                        wait = _jitter(BASE_DELAY, attempt)
+                        print(f"  Gemini {r.status_code} → retry in {wait:.1f}s", flush=True)
+                        time.sleep(wait)
+                        continue
+                    r.raise_for_status()
+                    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                except requests.HTTPError as e:
+                    code = _status_code(e)
+                    if code == 404:
+                        break
+                    if code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
+                        wait = _jitter(BASE_DELAY, attempt)
+                        print(f"  Gemini HTTP {code} → retry in {wait:.1f}s", flush=True)
+                        time.sleep(wait)
+                    else:
+                        raise
     raise RuntimeError("Gemini exhausted all attempts")
 
 

@@ -330,7 +330,7 @@ def generate_ig_cover(
     draw.text((75, 62), chip_text, font=brand_font, fill=(255, 255, 255))
 
     # Hook text — large, centred, upper half
-    hook_font_size = 120 if len(hook_text) < 20 else (96 if len(hook_text) < 35 else 76)
+    hook_font_size = 120 if len(hook_text) < 20 else (96 if len(hook_text) < 25 else 76)
     hook_font = _load_font(hook_font_size, lang)
     max_text_w = W - 120
     lines = _wrap_text(hook_text, hook_font, max_text_w, draw)

@@ -135,6 +135,13 @@ def normalize(d, lang):
             out[0]["line"] = " ".join(kept)
             log.append("hook beat ->" + str(len(kept)) + "w")
 
+    # Ensure the last two beats end with a closing question so valid scripts never fail the loop gate
+    if out and "?" not in " ".join(str(b.get("line", "")) for b in out[-2:]):
+        q_suffix = {"te": " మీ అభిప్రాయం ఏంటి?", "hi": " आपकी क्या राय है?", "en": " What do you think?"}.get(lang, " What do you think?")
+        last_line = str(out[-1].get("line", "")).strip().rstrip(".।!?,;:")
+        out[-1]["line"] = (last_line + q_suffix).strip()
+        log.append("added closing question")
+
     d["beats"] = out
     if log:
         print("  normalised: " + "; ".join(log[:4]), flush=True)
