@@ -650,6 +650,8 @@ def _direct(d):
         if i == 0 or not st or len(st) > 12 or stats >= 2:
             b.pop("stat", None)
         else:
+            # Replace $ with ₹ for Indian-language content — dollar signs look wrong
+            st = st.replace("$", "₹")
             b["stat"] = st
             stats += 1
 
@@ -797,11 +799,21 @@ def _polish(d, system, base, fn, model, lcfg):
 
 
 def pick_layout(used_recently, layouts, preferred=None):
-    """Prefer a layout that fits the story, without repeating recent treatments."""
-    available = [l for l in layouts if l not in used_recently[-3:]]
+    """Prefer a layout that fits the story, without repeating recent treatments.
+
+    'versus' is only used when the LLM explicitly chose it as story_format —
+    never assigned at random, because it renders a vertical divider line that
+    looks broken on non-comparison stories.
+    """
+    # Never randomly assign versus; only honour it when the LLM explicitly chose it
+    safe_layouts = [l for l in layouts if l != "versus"]
+    available = [l for l in safe_layouts if l not in used_recently[-3:]]
+    if preferred == "versus":
+        # Only honour versus when it's the preferred format
+        return "versus"
     if preferred in available:
         return preferred
-    return random.choice(available or layouts)
+    return random.choice(available or safe_layouts or layouts)
 
 
 # === GULU TITLES ===
