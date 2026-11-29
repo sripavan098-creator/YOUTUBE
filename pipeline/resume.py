@@ -118,7 +118,7 @@ def resume_story(row):
                 channel, lcfg, M.CFG["yt_step_min"], 0,
                 M._clean_dict(script), str(video), url,
                 M.CFG.get("yt_public_after_audit", False),
-                thumbnail=str(thumbnail) if thumbnail.is_file() else None,
+                thumbnail=str(thumbnail) if (thumbnail and pathlib.Path(thumbnail).is_file()) else None,
             )
             marker.write_text(
                 json.dumps({"id": yt_video_id, "privacy": privacy}),
