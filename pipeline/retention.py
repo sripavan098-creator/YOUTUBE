@@ -305,7 +305,7 @@ def vision_ok(image_path, line, model=None):
     keys = gemini_keys()
     if not keys:
         return True
-    model = model or os.getenv("VISION_MODEL", "gemini-1.5-flash-latest")
+    model = model or os.getenv("VISION_MODEL", "gemini-2.5-flash")
     try:
         import requests
 

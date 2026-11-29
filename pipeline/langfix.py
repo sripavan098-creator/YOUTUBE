@@ -147,7 +147,7 @@ def judge(script, lang, model=None):
     keys = gemini_keys()
     if not keys:
         return script
-    model = model or os.getenv("VISION_MODEL", "gemini-1.5-flash-latest")
+    model = model or os.getenv("VISION_MODEL", "gemini-2.5-flash")
     lines = [beat["line"] for beat in script.get("beats", [])]
     name = "Telugu" if lang == "te" else "Hindi"
     prompt = (

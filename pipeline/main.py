@@ -77,7 +77,7 @@ for _env_key in ("VISION_MODEL",):
     _val = os.getenv(_env_key, "")
     if _val in _BAD_MODELS:
         print(f"⚠️  {_env_key}={_val!r} is a fake model name — update your .env to "
-              f"VISION_MODEL=gemini-1.5-flash-latest", flush=True)
+              f"VISION_MODEL=gemini-2.5-flash", flush=True)
 for _cfg_key in ("model_primary", "model_fallback", "model_fallback2"):
     _val = CFG.get(_cfg_key, "")
     if _val in _BAD_MODELS:
