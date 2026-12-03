@@ -214,9 +214,13 @@ def _call_groq(system: str, prompt: str, model: str, temp: float) -> str:
 # makes the whole fallback chain die on a rename. A 404 means "this key cannot see that
 # model", not "the key is bad" — so move to the next name instead of giving up.
 GEMINI_MODEL_FALLBACKS = [
+    # Aliases first: they track whatever Google currently serves, so they survive a
+    # model being retired. The run log showed gemini-2.5-flash AND gemini-2.0-flash
+    # both 404 for the configured key, which is what an invalid or unenabled key
+    # looks like; the aliases are the cheapest way to tell those two cases apart.
+    "gemini-flash-latest",
     "gemini-2.5-flash",
     "gemini-2.0-flash",
-    "gemini-flash-latest",
     "gemini-1.5-flash",
 ]
 

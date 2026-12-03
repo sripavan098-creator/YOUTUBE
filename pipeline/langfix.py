@@ -17,9 +17,12 @@ KEEP = {
     "మీరు", "మీ", "మీకు", "నీ", "నీకు", "నీరు", "ధర", "ధరలు",
     "పెరుగుతుంది", "అసలు", "కానీ", "ఇప్పుడు", "చూడండి", "జాగ్రత్త",
     "తెలుసా", "ఎందుకు", "ఏమిటి", "విషం", "డబ్బు", "కంపెనీ",
-    "आप", "आपका", "आपकी", "पानी", "कीमत", "बढ़", "असली", "लेकिन",
+    "आप", "आपका", "आपकी", "आपके", "आपको", "आपने", "आपसे", "आपका", "तुम",
+    "पानी", "कीमत", "बढ़", "असली", "लेकिन",
     "अभी", "देखो", "सावधान", "पता", "क्यों", "क्या", "पैसा", "कंपनी",
-    "नहीं", "है", "और", "यह", "वो",
+    "नहीं", "है", "और", "यह", "वो", "हो", "हैं", "था", "थी", "थे",
+    "में", "से", "को", "का", "की", "के", "पर", "भी", "कुछ", "सब",
+    "మీరు", "మీ", "మీకు", "మీది", "మీలో", "మీరే",
 }
 
 TE_C = dict(zip(
@@ -77,6 +80,9 @@ def to_latin(token, lang):
     return "".join(output)
 
 
+MIN_SKELETON = 3
+
+
 def _skeleton(text):
     return re.sub(r"[^a-z]", "", re.sub(r"[aeiou]", "", text.lower()))
 
@@ -106,13 +112,19 @@ def repair_line(line, lang, terms):
             output.append(raw)
             continue
         latin = to_latin(token, lang)
+        # A two-consonant skeleton is not evidence of anything: stripping vowels makes
+        # "pake" and "Peak" identical. Only compare skeletons once they are long
+        # enough to be distinctive, which is what this branch exists to catch.
+        if len(_skeleton(latin)) < MIN_SKELETON or len(token) < 4:
+            output.append(raw)
+            continue
         best = None
         best_score = 0.0
         for term in terms:
-            score = max(
-                difflib.SequenceMatcher(None, latin.lower(), term.lower()).ratio(),
-                difflib.SequenceMatcher(None, _skeleton(latin), _skeleton(term)).ratio(),
-            )
+            score = difflib.SequenceMatcher(None, latin.lower(), term.lower()).ratio()
+            if len(_skeleton(term)) >= MIN_SKELETON:
+                score = max(score, difflib.SequenceMatcher(
+                    None, _skeleton(latin), _skeleton(term)).ratio())
             if score > best_score:
                 best, best_score = term, score
         threshold = 0.62 if _suspicious(token, lang) else 0.86
