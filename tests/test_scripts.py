@@ -9,12 +9,16 @@ from pipeline import api_resilience
 
 
 def valid_script():
+    """A script that passes every gate.
+
+    The lines are native Telugu with digits, not English. Gates for a Telugu script
+    reject untranslated English, so a synthetic Latin fixture cannot stand in for one.
+    """
     beats = [
-        {"line": "This hook asks one clear question?", "shot": "hook object",
-         "role": "hook"},
+        {"line": "మీ డేటా ప్రమాదంలో ఉంది?", "shot": "hook object", "role": "hook"},
     ]
     for index in range(1, 6):
-        line = " ".join(f"fact{index}_{word}" for word in range(9))
+        line = f"ఇది {index} వ నిజమైన సమాచారం ఇక్కడ ఉంది"
         if index == 5:
             line += "?"
         role = "rehook" if index == 3 else "payoff" if index == 5 else "fact"
@@ -182,13 +186,13 @@ class ScriptValidationTests(unittest.TestCase):
         self.assertIn("no number card", reason)
 
     def test_accepts_shared_script_specification(self):
-        self.assertIsNone(scripts.check_script(valid_script()))
+        self.assertIsNone(scripts.check_script(valid_script(), "te"))
 
     def test_rejects_hook_over_six_words(self):
         script = valid_script()
-        script["beats"][0]["line"] = "This hook asks one clear question today"
+        script["beats"][0]["line"] = "మీ డేటా ఇప్పుడు ప్రమాదంలో ఉంది ఇక్కడ ఇప్పుడే చూడండి"
 
-        self.assertIn("hook is 7 words", scripts.check_script(script))
+        self.assertIn("hook is 8 words", scripts.check_script(script, "te"))
 
     def test_accepts_scripts_of_any_length(self):
         """Length is a soft guide: a short script must not be rejected for being short."""

@@ -58,6 +58,68 @@ def _trim(words, limit, lang):
     return out, dropped
 
 
+# Words that cannot end a spoken chunk: a conjunction or postposition left dangling
+# ("... important thing BUT STILL") is the tell-tale fragment of a machine split.
+_DANGLING = {
+    "te": {"కానీ", "మరియు", "ఇంకా", "అయితే", "లేదా", "తర్వాత", "అందుకే",
+           "ఎందుకంటే", "కాబట్టి", "లో", "కు", "కి", "నుంచి", "పై", "తో", "గురించి"},
+    "hi": {"लेकिन", "और", "पर", "फिर", "या", "तो", "कि", "क्योंकि", "इसलिए",
+           "में", "से", "को", "पर", "तक", "का", "की", "के", "लिए"},
+}
+_SENTENCE_END = (".", "!", "?", "।", ",")
+_PUNCT = ".,!?;:\u0964\u2018\u2019\u201c\u201d\"'()[]-\u2013\u2014"
+
+
+def _split_index(words, lang):
+    """Pick the most natural place to break a long beat, near the middle.
+
+    Splitting at ceil(n/2) cuts mid-clause and produces the choppy two-word
+    fragments that make a script sound robotic. Prefer a sentence end, then a
+    comma, then the position just before a conjunction, and never leave a
+    conjunction dangling at the end of the first chunk.
+    """
+    n = len(words)
+    if n < 2:
+        return n
+    mid = n // 2
+
+    def usable(i):
+        return 1 <= i <= n - 1
+
+    def ends_sentence(i):
+        return usable(i) and words[i - 1][-1:] in _SENTENCE_END
+
+    for i in range(mid, 0, -1):
+        if ends_sentence(i):
+            return i
+    for i in range(mid, n):
+        if ends_sentence(i):
+            return i
+    # No punctuation in the whole line (common: the model writes unpunctuated
+    # native text), so a conjunction is the only usable boundary. Falling back to
+    # the midpoint here is what produced fragments ending on "కానీ".
+
+    dangling = _DANGLING.get(lang, set())
+
+    def cuts_before_conjunction(i):
+        # words[:i] ends at words[i-1], so words[i-1] must be a real word. Two
+        # conjunctions in a row (కానీ ఇంకా) would otherwise still leave one dangling.
+        return (usable(i) and words[i].strip(_PUNCT).lower() in dangling
+                and words[i - 1].strip(_PUNCT).lower() not in dangling)
+
+    for i in range(mid, 0, -1):
+        if cuts_before_conjunction(i):
+            return i
+    for i in range(mid, n):
+        if cuts_before_conjunction(i):
+            return i
+
+    best = mid
+    while best > 1 and words[best - 1].strip(_PUNCT).lower() in dangling:
+        best -= 1
+    return best if best >= 1 else mid
+
+
 def normalize(d, lang):
     """Split/trim beats so they can never fail a word-count rule. Mutates d."""
     beats = d.get("beats")
@@ -95,8 +157,15 @@ def normalize(d, lang):
             nb["shot"] = uniq(b.get("shot"))
             out.append(nb)
             continue
-        size = math.ceil(n / k)
-        chunks = [words[i:i + size] for i in range(0, n, size)]
+        chunks = []
+        rest = words
+        for _ in range(k - 1):
+            cut = _split_index(rest, lang)
+            chunks.append(rest[:cut])
+            rest = rest[cut:]
+            if len(rest) <= 1:
+                break
+        chunks.append(rest)
         for ci, ch in enumerate(chunks):
             nb = dict(b)
             nb["line"] = " ".join(ch)
@@ -139,6 +208,15 @@ def normalize(d, lang):
     if out and "?" not in " ".join(str(b.get("line", "")) for b in out[-2:]):
         q_suffix = {"te": " మీ అభిప్రాయం ఏంటి?", "hi": " आपकी क्या राय है?", "en": " What do you think?"}.get(lang, " What do you think?")
         last_line = str(out[-1].get("line", "")).strip().rstrip(".।!?,;:")
+        # Shorten the native suffix first, then trim the line. Appending blindly
+        # pushed the beat past MAX_WORDS, which the gate then rejects — the fix
+        # would have created the failure it was meant to prevent.
+        while (len((last_line + q_suffix).split()) > MAX_WORDS
+               and len(q_suffix.split()) > 1):
+            q_suffix = " " + " ".join(q_suffix.split()[:-1]) + "?"
+        while (len((last_line + q_suffix).split()) > MAX_WORDS
+               and len(last_line.split()) > 1):
+            last_line = " ".join(last_line.split()[:-1])
         out[-1]["line"] = (last_line + q_suffix).strip()
         log.append("added closing question")
 
