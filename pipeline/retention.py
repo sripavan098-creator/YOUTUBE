@@ -190,6 +190,28 @@ NUMERIC_WORDS = {
 }
 
 
+# Indian exam and institution acronyms that native copy legitimately keeps in
+# Latin. The model sometimes lowercases one ("iim Indore"), which then read as
+# untranslated English and cost a Telugu story in the 2026-12-04 run. Only applied
+# next to a capitalised word, so "answer key" is still caught.
+INSTITUTION_ACRONYMS = {
+    "iim", "iit", "iisc", "aiims", "cat", "mat", "xat", "cmat",
+    "neet", "jee", "gate", "cuet", "upsc", "ssc", "rrb", "ibps",
+    "nta", "cbse", "icse", "ugc", "aicte", "nirf", "isro", "drdo", "barc",
+}
+
+
+def _is_institution(tokens, index):
+    """True for an exam or institution acronym followed by a name, "IIM Indore"."""
+    if tokens[index].lower() not in INSTITUTION_ACRONYMS:
+        return False
+    for other in (tokens[index - 1] if index else "",
+                  tokens[index + 1] if index + 1 < len(tokens) else ""):
+        if other[:1].isupper() and other[1:].islower() and len(other) > 2:
+            return True
+    return False
+
+
 def stray_phrases(line, ignore_urls=False):
     """English inside a native line that reads as untranslated, not as a name.
 
@@ -205,12 +227,20 @@ def stray_phrases(line, ignore_urls=False):
         text = re.sub(r"www\.\S+", " ", text)
         text = re.sub(r"\S+@\S+", " ", text)
 
+    tokens = [raw.strip(_STRIP) for raw in text.split()]
     found, run = [], []
-    for raw in text.split():
-        token = raw.strip(_STRIP)
+    for index, (raw, token) in enumerate(zip(text.split(), tokens)):
         low = token.lower().replace("'s", "").replace("\u2019s", "")
         if (raw.startswith(("#", "@")) or not re.search(r"[a-z]", low)
                 or low in LATIN_ALLOWED or low in NUMERIC_WORDS):
+            if len(run) >= 2 and any(t[0].islower() for t in run):
+                found.append(" ".join(run))
+            run = []
+            continue
+        if _is_institution(tokens, index):
+            # "iim Indore" is one name: a short all-caps token followed by a
+            # capitalised word. The model sometimes lowercases the acronym, and
+            # rejecting it cost a Telugu story in the 2026-12-04 run.
             if len(run) >= 2 and any(t[0].islower() for t in run):
                 found.append(" ".join(run))
             run = []

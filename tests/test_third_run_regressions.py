@@ -152,3 +152,39 @@ class QuotaOpensTheCircuitImmediatelyTests(unittest.TestCase):
     def test_quota_window_is_longer_than_a_blip_window(self):
         self.assertGreater(api_resilience.CB_QUOTA_SECONDS,
                            api_resilience.CB_OPEN_SECONDS)
+
+
+class CreditExhaustionTests(unittest.TestCase):
+    """OpenRouter answered 402 "would exceed your available credits" and the run
+    retried it three times, losing the last fallback on that story."""
+
+    def test_402_is_treated_as_permanent(self):
+        class _Resp:
+            status_code = 402
+
+        class _Err(Exception):
+            response = _Resp()
+
+        self.assertTrue(api_resilience._is_quota_error(
+            _Err("This request would exceed your available credits")))
+
+    def test_402_opens_the_circuit_at_once(self):
+        class _Resp:
+            status_code = 402
+
+        class _Err(Exception):
+            response = _Resp()
+
+        api_resilience._cb_success("or402")
+        api_resilience._cb_failure("or402", _Err("credits"))
+        self.assertFalse(api_resilience._cb_ok("or402"))
+        api_resilience._cb_success("or402")
+
+    def test_a_server_error_is_still_transient(self):
+        class _Resp:
+            status_code = 503
+
+        class _Err(Exception):
+            response = _Resp()
+
+        self.assertFalse(api_resilience._is_quota_error(_Err("high demand")))

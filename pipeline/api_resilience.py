@@ -49,6 +49,11 @@ CB_OPEN_SECONDS = 300   # 5 minutes
 
 # ── Retry config ─────────────────────────────────────────────────────────────
 RETRY_STATUS = {429, 500, 502, 503, 504}
+
+# OpenRouter returns 402 when the account is out of credits, and 403 when a key
+# lacks access. Retrying either just burns the run's clock, so the provider is
+# dropped for the rest of the run instead.
+PERMANENT_STATUS = {401, 402, 403}
 MAX_ATTEMPTS = 5        # per provider
 BASE_DELAY = 1.5        # seconds
 MAX_DELAY = 60.0        # cap
@@ -82,9 +87,12 @@ CB_QUOTA_SECONDS = 900
 
 def _is_quota_error(exc) -> bool:
     text = str(exc).lower()
+    if _status_code(exc) in PERMANENT_STATUS:
+        return True
     return any(marker in text for marker in
                ("quota", "tpd", "exceeded your current quota", "billing",
-                "insufficient_quota", "daily limit"))
+                "insufficient_quota", "daily limit", "credits",
+                "add credits", "invalid api key", "unauthorized"))
 
 
 def _cb_failure(name: str, exc=None, seconds: int | None = None):
