@@ -137,16 +137,26 @@ LATIN_ALLOWED = {
 }
 
 
-def latin_runs(line):
+def latin_runs(line, ignore_urls=False):
     """Latin-script words in a line that are not legitimate proper nouns.
 
     The prompt already says "no Latin letters at all", but nothing enforced it, so
     scripts shipped with phrases like "U.S. government guidance" sitting inside a
     Telugu sentence. That reads as translated, not written, and it is exactly what a
     human reviewer flags as machine-generated.
+
+    ignore_urls is for metadata fields, where a link and a hashtag are legitimately
+    Latin and must not be reported as untranslated speech.
     """
+    text = str(line)
+    if ignore_urls:
+        text = re.sub(r"https?://\S+", " ", text)
+        text = re.sub(r"www\.\S+", " ", text)
+        text = re.sub(r"\S+@\S+", " ", text)
     out = []
-    for raw in str(line).split():
+    for raw in text.split():
+        if raw.startswith(("#", "@")):
+            continue
         token = raw.strip(_STRIP).lower()
         token = token.replace("'s", "").replace("\u2019s", "")
         if not token or not re.search(r"[a-z]", token):
@@ -277,6 +287,17 @@ def gates(script, lang):
             stray = latin_runs(line)
             if stray:
                 return (f"beat {index} has untranslated English {stray}; "
+                        f"write it in native script as people say it")
+        # The title and description are what a viewer and a reviewer read first, and
+        # they were never checked. URLs and hashtags are stripped before checking
+        # because those are legitimately Latin.
+        for field in ("title", "description", "cta_text", "cta_screen"):
+            value = str(script.get(field) or "").strip()
+            if not value:
+                continue
+            stray = latin_runs(value, ignore_urls=True)
+            if stray:
+                return (f"{field} has untranslated English {stray}; "
                         f"write it in native script as people say it")
 
     shots = set()
