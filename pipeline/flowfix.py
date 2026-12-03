@@ -5,7 +5,11 @@ from pipeline import retention as R
 
 MAX_BEATS = 9
 MAX_WORDS = 9
-MAX_HOOK = 6
+# The spoken hook beat and the on-screen hook card have different limits. Trimming
+# the card to the spoken limit (6) left it one word over its own gate (5), so the
+# normaliser produced a script that could never pass. Keep each at its real gate.
+MAX_HOOK = R.MAX_HOOK_WORDS
+MAX_HOOK_CARD = 5
 
 FILLER = {
     "hi": ["बहुत", "ही", "भी", "तो", "बस", "कुछ", "और", "यही", "वही", "अब", "ज़रा", "सच", "असल"],
@@ -13,6 +17,13 @@ FILLER = {
     "en": ["very", "really", "just", "actually", "basically", "quite", "totally", "now"],
 }
 KEEP_RE = re.compile(r"[0-9₹%?]|మీ|నీ|మీరు|आप|तुम|your|you", re.I)
+
+
+DEFAULT_HASHTAGS = {
+    "hi": ["#shorts", "#technews", "#technology", "#hindi", "#tech"],
+    "te": ["#shorts", "#technews", "#technology", "#telugu", "#tech"],
+    "en": ["#shorts", "#technews", "#technology", "#tech"],
+}
 
 
 def _is_tpd(msg):
@@ -191,8 +202,8 @@ def normalize(d, lang):
 
     hook = str(d.get("hook_text", "")).strip()
     hw = hook.split()
-    if len(hw) > MAX_HOOK:
-        kept, dr = _trim(hw, MAX_HOOK, lang)
+    if len(hw) > MAX_HOOK_CARD:
+        kept, dr = _trim(hw, MAX_HOOK_CARD, lang)
         if dr:
             d["hook_text"] = " ".join(kept)
             log.append("hook_text " + str(len(hw)) + "->" + str(len(kept)))
@@ -223,6 +234,13 @@ def normalize(d, lang):
     d["beats"] = out
     if log:
         print("  normalised: " + "; ".join(log[:4]), flush=True)
+    if not d.get("hashtags"):
+        # A missing hashtag list is a formatting omission, not a writing failure.
+        # Rejecting it burned a whole provider attempt in the 2026-12-04 run
+        # ("nvidia_nim#3: missing hashtags") and the retry cost more than the fix.
+        d["hashtags"] = DEFAULT_HASHTAGS.get(lang, DEFAULT_HASHTAGS["en"])
+        log.append("hashtags filled")
+
     return log
 
 
@@ -291,10 +309,19 @@ def wrap(scripts_mod):
 
     def check(d, lang=None):
         if isinstance(d, dict) and isinstance(d.get("beats"), list):
-            original_error = prev_check(d, lang)
-            if original_error and original_error.startswith("hook is "):
-                return original_error
+            # Normalise first, then judge. The old order returned early on "hook is"
+            # before normalise() had run, so the hook the normaliser was meant to trim
+            # was reported as unfixable and the model was asked to retry a rule it had
+            # already broken. Every Gemini and NVIDIA attempt in the 2026-12-04 run
+            # died on "hook is 8 words" for this reason.
+            before = prev_check(d, lang)
             normalize(d, lang or "en")
+            after = prev_check(d, lang)
+            # Keep reporting a hook violation only when trimming could not fix it,
+            # so the caller still sees a clear reason instead of a silent pass.
+            if after and after.startswith("hook is ") and before == after:
+                return after
+            return after
         return prev_check(d, lang)
 
     scripts_mod._groq = groq

@@ -655,6 +655,7 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
             errors.append(f"{name}: circuit open")
             continue
         feedback = ""
+        seen_reasons = []
         for attempt in range(3):
             raw = ""
             try:
@@ -694,10 +695,17 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                         flush=True,
                     )
                     return data
-                feedback = (f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {reason}. "
-                            f"Fix exactly that and return the full JSON again.")
                 _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)
                 errors.append(f"{name}#{attempt + 1}: {reason}")
+                # A model that returns the same violation twice is not converging;
+                # a third identical attempt just spends another request. The next
+                # provider is a better bet than the same one again.
+                if reason in seen_reasons:
+                    print(f"  {name} repeated the same rejection, moving on", flush=True)
+                    break
+                seen_reasons.append(reason)
+                feedback = (f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {reason}. "
+                            f"Fix exactly that and return the full JSON again.")
             except Exception as e:
                 if raw:
                     _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)

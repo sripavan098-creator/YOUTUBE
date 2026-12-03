@@ -67,9 +67,23 @@ def main():
                           "set GEMINI_API_KEY_2 for automatic quota fallback"))
 
     for ch in cfg.get("channels", {}):
-        results.append(_check(f"tokens/yt_{ch}.json",
-                              (ROOT / "tokens" / f"yt_{ch}.json").exists(),
+        tok_path = ROOT / "tokens" / f"yt_{ch}.json"
+        results.append(_check(f"tokens/yt_{ch}.json", tok_path.exists(),
                               f"run: python -m pipeline.auth {ch}"))
+        if tok_path.exists():
+            # A token minted before youtube.force-ssl was added cannot post the
+            # first comment: the API returns 403 and the upload still succeeds, so
+            # the failure is easy to miss until engagement numbers look flat.
+            try:
+                import json as _json
+                scopes = _json.loads(tok_path.read_text(encoding="utf-8")).get(
+                    "scopes") or []
+            except Exception:
+                scopes = []
+            has_comment = "https://www.googleapis.com/auth/youtube.force-ssl" in scopes
+            results.append(_check(
+                f"yt_{ch} can post comments", has_comment,
+                "" if has_comment else f"re-run: python -m pipeline.auth {ch}"))
         results.append(_check(f"tokens/ig_{ch}.json",
                               (ROOT / "tokens" / f"ig_{ch}.json").exists(),
                               f"run: python -m pipeline.auth_ig {ch} <CODE>"))
