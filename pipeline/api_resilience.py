@@ -132,43 +132,54 @@ def _call_cerebras(system: str, prompt: str, model: str, temp: float) -> str:
 
 
 def _call_nvidia_nim(system: str, prompt: str, model: str, temp: float) -> str:
-    """NVIDIA NIM: 40 req/min FREE — Llama 3.3 70B, DeepSeek, Mistral, etc.
+    """NVIDIA NIM: free developer allowance, OpenAI-compatible.
 
-    Sign up: build.nvidia.com → free account → API key
-    Set env: NVIDIA_API_KEY=nvapi-...
-    Models: meta/llama-3.3-70b-instruct, deepseek/deepseek-r1, mistralai/mistral-small-3.2
-    Rate limit: 40 req/min, no daily cap mentioned
+    Sign up: build.nvidia.com -> API key starting nvapi-.
+    A 404 here means this key cannot see that model id, not that the key is bad, so
+    walk the verified fallbacks before giving up.
     """
     from openai import OpenAI
-    from pipeline.llm_providers import get_nvidia_model
+    from pipeline.llm_providers import NVIDIA_FALLBACK, get_nvidia_model
+
     key = os.getenv("NVIDIA_API_KEY", "").strip()
     if not key:
         raise RuntimeError("No NVIDIA_API_KEY configured")
     # Resolve at call time so NVIDIA_MODEL set after import still applies.
-    nvidia_model = get_nvidia_model(os.getenv("NVIDIA_MODEL", "").strip())
-    for attempt in range(MAX_ATTEMPTS):
-        try:
-            c = OpenAI(
-                api_key=key,
-                base_url="https://integrate.api.nvidia.com/v1",
-                timeout=90,
-            )
-            result = c.chat.completions.create(
-                model=nvidia_model, temperature=temp, max_tokens=4000,
-                response_format={"type": "json_object"},
-                messages=[{"role": "system", "content": system},
-                          {"role": "user",   "content": prompt}],
-            ).choices[0].message.content
-            return result
-        except Exception as e:
-            code = _status_code(e)
-            if code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
-                wait = _jitter(BASE_DELAY, attempt)
-                print(f"  NVIDIA NIM {code} → retry in {wait:.1f}s (attempt {attempt+1})", flush=True)
-                time.sleep(wait)
-            else:
-                raise
-    raise RuntimeError("NVIDIA NIM exhausted all attempts")
+    preferred = get_nvidia_model(os.getenv("NVIDIA_MODEL", "").strip())
+    chain = [preferred] + [m for m in NVIDIA_FALLBACK if m != preferred]
+    last_error = None
+    for name in chain:
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                c = OpenAI(
+                    api_key=key,
+                    base_url="https://integrate.api.nvidia.com/v1",
+                    timeout=90,
+                )
+                result = c.chat.completions.create(
+                    model=name, temperature=temp, max_tokens=4000,
+                    response_format={"type": "json_object"},
+                    messages=[{"role": "system", "content": system},
+                              {"role": "user",   "content": prompt}],
+                ).choices[0].message.content
+                if name != preferred:
+                    print(f"  NVIDIA NIM ok via {name}", flush=True)
+                return result
+            except Exception as e:  # noqa: BLE001 - provider boundary
+                last_error = e
+                code = _status_code(e)
+                if code == 404:
+                    print(f"  NVIDIA NIM {name} not available (404), trying next",
+                          flush=True)
+                    break
+                if code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
+                    wait = _jitter(BASE_DELAY, attempt)
+                    print(f"  NVIDIA NIM {code} -> retry in {wait:.1f}s "
+                          f"(attempt {attempt+1})", flush=True)
+                    time.sleep(wait)
+                else:
+                    raise
+    raise last_error or RuntimeError("NVIDIA NIM exhausted all models")
 
 
 def _call_groq(system: str, prompt: str, model: str, temp: float) -> str:
