@@ -60,7 +60,7 @@ channels:
     ig_hashtags: "#TeluguTech #TechMuchatlu #AITelugu #Hyderabad #TechIndia"
     extra_tags: ["TeluguTech", "AITelugu", "Hyderabad", "TechIndia", "technews", "android", "india"]
 
-stories_per_channel: 8   # raised from 4 → 8 so each of 4 daily batches gets 2 fresh stories
+stories_per_channel: 8   # DAILY total per channel; split across shorts_per_day batches (8/4 = 2 per batch)
 longform_per_week: 1
 layouts: [list, explainer, versus, timeline]
 model_primary: openai/gpt-oss-120b
