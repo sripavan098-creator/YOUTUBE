@@ -217,7 +217,9 @@ class GeminiModelFallbackTests(unittest.TestCase):
         def fake_post(url, **kwargs):
             name = url.split("/models/")[1].split(":")[0]
             seen.append(name)
-            return self._response(404 if name == "gemini-2.5-flash" else 200, "hello")
+            # 404 whatever leads the chain, so this keeps testing the walk itself
+            # rather than which alias happens to be first today.
+            return self._response(404 if len(seen) == 1 else 200, "hello")
 
         with patch.object(api_resilience, "requests") as req, \
              patch("pipeline.provider_keys.gemini_keys", return_value=["k1"]):
@@ -226,13 +228,20 @@ class GeminiModelFallbackTests(unittest.TestCase):
             out = api_resilience._call_gemini("sys", "prompt", "gemini-2.5-flash", 0.5)
 
         self.assertEqual(out, "hello")
-        self.assertEqual(seen[0], "gemini-2.5-flash")
+        self.assertEqual(seen[0], "gemini-flash-latest")
         self.assertGreater(len(seen), 1, "did not try another model name")
 
-    def test_chain_keeps_the_requested_model_first_and_dedupes(self):
+    def test_retired_name_is_dropped_so_a_working_alias_leads(self):
+        # gemini-2.5-flash 404s for a key that has quota, so a chain led by it wastes
+        # four requests before reaching a name that answers.
         chain = api_resilience._gemini_model_chain("gemini-2.5-flash")
-        self.assertEqual(chain[0], "gemini-2.5-flash")
+        self.assertNotIn("gemini-2.5-flash", chain)
+        self.assertEqual(chain[0], "gemini-flash-latest")
         self.assertEqual(len(chain), len(set(chain)))
+
+    def test_an_unknown_name_is_still_tried_first(self):
+        chain = api_resilience._gemini_model_chain("gemini-9-experimental")
+        self.assertEqual(chain[0], "gemini-9-experimental")
 
     def test_all_names_404_raises_instead_of_hanging(self):
         with patch.object(api_resilience, "requests") as req, \

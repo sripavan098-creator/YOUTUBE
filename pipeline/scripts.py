@@ -313,7 +313,7 @@ def _status_of(exc):
     return status
 
 
-def _with_retry(fn, attempts=3, base=2.0):
+def _with_retry(fn, attempts=3, base=2.0, retry_429=True):
     """Retry transient provider failures with exponential backoff.
 
     Gemini returns 503 "high demand" often enough that a single attempt drops a
@@ -326,6 +326,8 @@ def _with_retry(fn, attempts=3, base=2.0):
         except retryable as e:
             status = _status_of(e)
             if status not in _RETRY_STATUS or i == attempts - 1:
+                raise
+            if status == 429 and not retry_429:
                 raise
             wait = base * (2 ** i)
             print(f"    {status} from provider, retrying in {wait:.0f}s...", flush=True)
@@ -387,13 +389,21 @@ def _gemini(system, prompt, model, temperature=0.7, timeout=60):
         for name in _gemini_model_chain(model):
             try:
                 try:
-                    result = _with_retry(lambda n=name: call(n))
+                    result = _with_retry(lambda n=name: call(n), retry_429=False)
                 except requests.HTTPError as error:
-                    if _status_of(error) == 404:
+                    code = _status_of(error)
+                    if code == 404:
                         print(f"  Gemini model {name} unavailable for this key (404), "
                               "trying next name", flush=True)
                         last_error = error
                         continue
+                    if code == 429:
+                        # A 429 is account-wide, not per model name, so retrying here
+                        # and then again in the flowfix wrapper and then again for the
+                        # backup key turned one exhausted key into twelve requests.
+                        # Let the outer throttle own the pacing.
+                        last_error = error
+                        break
                     raise
                 if index or name != model:
                     print(f"  Gemini ok via {name}"
@@ -569,7 +579,15 @@ def propose_angles(story, cfg):
         prompt += "\nTRENDING_SEARCH: " + ", ".join(story["trend_hits"][:3])
     errors = []
     slug = _slug(story["title"])
+    from pipeline.api_resilience import _cb_failure, _cb_ok, _cb_success
+
     for name, fn, model in _providers(cfg):
+        # write_script consulted the breaker but this path did not, so every story
+        # re-paid a full Groq TPD backoff before reaching a healthy provider.
+        if not _cb_ok(name):
+            print(f"  ⚡ {name}: circuit open — skipping", flush=True)
+            errors.append(f"{name}: circuit open")
+            continue
         raw = ""
         try:
             print(f"  angles via {name} ({model})...", flush=True)
@@ -577,6 +595,7 @@ def propose_angles(story, cfg):
             angles = _extract_json(raw).get("angles", [])
             reason = _check_angles(angles)
             if reason is None:
+                _cb_success(name)
                 angles = angles[:3]
                 for i, a in enumerate(angles):
                     a["angle_id"] = chr(65 + i)
@@ -587,6 +606,7 @@ def propose_angles(story, cfg):
             if raw:
                 _dump(f"{slug}_angles_{model.replace('/', '-')}", raw)
             errors.append(f"{name}: {e}")
+            _cb_failure(name, e)
     raise RuntimeError("angle generation failed -> " + " | ".join(errors))
 
 
@@ -682,7 +702,7 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                 if raw:
                     _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)
                 errors.append(f"{name}#{attempt + 1}: {e}")
-                _cb_failure(name)
+                _cb_failure(name, e)
                 break
     raise RuntimeError("script writing failed -> " + " | ".join(errors))
 

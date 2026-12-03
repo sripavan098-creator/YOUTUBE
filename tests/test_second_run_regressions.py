@@ -79,10 +79,11 @@ class GeminiAliasFirstTests(unittest.TestCase):
     """gemini-2.5-flash and gemini-2.0-flash both 404'd; the alias is tried first so a
     dead key is distinguishable from a retired model name."""
 
-    def test_alias_is_first_in_the_chain(self):
+    def test_alias_is_first_even_when_config_names_a_retired_model(self):
         from pipeline.api_resilience import _gemini_model_chain
-        self.assertEqual(_gemini_model_chain("gemini-2.5-flash")[0], "gemini-2.5-flash")
-        self.assertIn("gemini-flash-latest", _gemini_model_chain("gemini-2.5-flash"))
+        chain = _gemini_model_chain("gemini-2.5-flash")
+        self.assertEqual(chain[0], "gemini-flash-latest")
+        self.assertNotIn("gemini-2.5-flash", chain)
 
 
 if __name__ == "__main__":

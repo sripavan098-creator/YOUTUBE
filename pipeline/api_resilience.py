@@ -74,13 +74,36 @@ def _cb_success(name: str):
         _CB[name] = {"failures": 0, "open_until": 0}
 
 
-def _cb_failure(name: str):
+# A daily quota is not a blip: waiting three failures and five minutes on every
+# story wastes the whole run. flowfix reports the real reset window for Groq, and
+# these defaults cover the other providers.
+CB_QUOTA_SECONDS = 900
+
+
+def _is_quota_error(exc) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in
+               ("quota", "tpd", "exceeded your current quota", "billing",
+                "insufficient_quota", "daily limit"))
+
+
+def _cb_failure(name: str, exc=None, seconds: int | None = None):
+    """Record a failure; open immediately for quota errors.
+
+    A rate-limit blip deserves CB_THRESHOLD tries, but a daily cap does not: the
+    provider stays unusable for hours, so every story that retries it just burns the
+    run's clock. The 2026-12-03 run spent roughly 15 minutes per story doing this.
+    """
+    quota = exc is not None and _is_quota_error(exc)
     with _cb_lock:
         cb = _CB.setdefault(name, {"failures": 0, "open_until": 0})
         cb["failures"] += 1
-        if cb["failures"] >= CB_THRESHOLD:
-            cb["open_until"] = time.monotonic() + CB_OPEN_SECONDS
-            print(f"  ⚡ Circuit OPEN for {name} — skipping for {CB_OPEN_SECONDS}s", flush=True)
+        if quota or cb["failures"] >= CB_THRESHOLD:
+            window = seconds or (CB_QUOTA_SECONDS if quota else CB_OPEN_SECONDS)
+            cb["open_until"] = time.monotonic() + window
+            reason = "quota exhausted" if quota else "repeated failures"
+            print(f"  ⚡ Circuit OPEN for {name} — {reason}, skipping {window}s",
+                  flush=True)
 
 
 def _status_code(exc) -> Optional[int]:
@@ -162,6 +185,12 @@ def _call_nvidia_nim(system: str, prompt: str, model: str, temp: float) -> str:
                     messages=[{"role": "system", "content": system},
                               {"role": "user",   "content": prompt}],
                 ).choices[0].message.content
+                # Some NIM models honour JSON mode by returning the empty object when
+                # they have nothing to add. That is not a usable answer, and passing it
+                # upstream turned into a confusing "no angles" error, so treat it as a
+                # failure and let the next model try.
+                if not (result or "").strip("{} \n\t"):
+                    raise ValueError(f"{name} returned an empty JSON object")
                 if name != preferred:
                     print(f"  NVIDIA NIM ok via {name}", flush=True)
                 return result
@@ -220,24 +249,33 @@ def _call_groq(system: str, prompt: str, model: str, temp: float) -> str:
 # renames models, and a key can be scoped to a subset of them, so hardcoding one name
 # makes the whole fallback chain die on a rename. A 404 means "this key cannot see that
 # model", not "the key is bad" — so move to the next name instead of giving up.
+# Aliases only. The dated names were removed because a live key with real quota
+# 404'd on gemini-2.5-flash and gemini-2.0-flash while gemini-flash-latest answered
+# (with a 429, i.e. it exists). Keeping a name that 404s costs four wasted requests
+# per call and buries the real error.
 GEMINI_MODEL_FALLBACKS = [
-    # Aliases first: they track whatever Google currently serves, so they survive a
-    # model being retired. The run log showed gemini-2.5-flash AND gemini-2.0-flash
-    # both 404 for the configured key, which is what an invalid or unenabled key
-    # looks like; the aliases are the cheapest way to tell those two cases apart.
     "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+]
+
+# Names known to 404 for a valid key; skipped even if config.yaml still asks for one.
+GEMINI_RETIRED = {
     "gemini-2.5-flash",
     "gemini-2.0-flash",
     "gemini-1.5-flash",
-]
+    "gemini-1.5-pro",
+}
 
 
 def _gemini_model_chain(model: str) -> list[str]:
-    """The requested model first, then the known-good names, without duplicates."""
-    chain = [model]
-    for candidate in GEMINI_MODEL_FALLBACKS:
-        if candidate not in chain:
-            chain.append(candidate)
+    """Known-good names first, then the requested one unless it is known to 404.
+
+    Ordering the request first was useless: config.yaml names gemini-2.5-flash, so a
+    dead name led every chain and 404'd before a working alias was ever reached.
+    """
+    chain = [m for m in GEMINI_MODEL_FALLBACKS if m != model]
+    if model and model not in GEMINI_RETIRED:
+        chain.insert(0, model)
     return chain
 
 

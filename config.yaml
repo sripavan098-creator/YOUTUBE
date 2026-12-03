@@ -64,8 +64,8 @@ stories_per_channel: 8   # DAILY total per channel; split across shorts_per_day 
 longform_per_week: 1
 layouts: [list, explainer, versus, timeline]
 model_primary: openai/gpt-oss-120b
-model_fallback: gemini-2.5-flash
-model_fallback2: gemini-2.5-flash
+model_fallback: gemini-flash-latest
+model_fallback2: gemini-flash-lite-latest
 ig_daily: 6              # raised from 3 → 6 to match 4 Shorts/day cadence (morning + evening IG)
 yt_step_min: 20
 yt_public_after_audit: false
