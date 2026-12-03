@@ -1,3 +1,7 @@
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 import os
 import pathlib
 import sys
@@ -81,7 +85,7 @@ def _extract_cover(video_path: pathlib.Path) -> pathlib.Path | None:
     cover = video_path.with_suffix(".cover.jpg")
     try:
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
+            [FF, "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
              "-frames:v", "1", "-q:v", "2",
              "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,"
                     "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black",

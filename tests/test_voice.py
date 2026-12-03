@@ -18,6 +18,15 @@ class VoiceTimingTests(unittest.TestCase):
         self.assertEqual(voice._sarvam_pace("+14%"), 1.44)
         self.assertEqual(voice._sarvam_pace("+80%"), 1.8)
 
+    def test_config_rate_maps_to_1_5x_pace(self):
+        # The channel rate is the only knob that controls how fast the voice reads.
+        # +20% must land on 1.5 pace; anything lower is the slow read being reported.
+        self.assertEqual(voice._sarvam_pace("+20%"), 1.5)
+
+    def test_prosody_applies_config_rate_to_edge_tts(self):
+        rate, _pitch, _vol = voice.prosody("+20%", "+3Hz", "+0%", "curious")
+        self.assertEqual(rate, "+20%")
+
 
 if __name__ == "__main__":
     unittest.main()

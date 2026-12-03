@@ -52,7 +52,7 @@ class RenderVisualTests(unittest.TestCase):
 
             with patch.object(render, "_is_valid_video", side_effect=valid), patch.object(
                 render, "_prep_clip",
-                side_effect=lambda src, dst, seconds: pathlib.Path(dst).write_bytes(
+                side_effect=lambda src, dst, seconds, **_: pathlib.Path(dst).write_bytes(
                     b"corrupt"
                 ),
             ):

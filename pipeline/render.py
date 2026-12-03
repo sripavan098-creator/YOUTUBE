@@ -1,3 +1,7 @@
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 import json
 import math
 import os
@@ -12,12 +16,19 @@ from pipeline import motion
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REMOTION = ROOT / "remotion"
 
+# Editorial layout label -> (Remotion composition, width, height).
+# GuluShort is the only composition the pipeline actually renders today; the
+# Short* layouts are registered but not driven by this map. Long-form uses
+# GuluLong, which is GuluShort at 16:9.
 COMPOSITIONS = {
-    "list": "ShortList",
-    "explainer": "ShortExplainer",
-    "versus": "ShortVersus",
-    "timeline": "ShortTimeline",
+    "list": ("GuluShort", 1080, 1920),
+    "explainer": ("GuluShort", 1080, 1920),
+    "versus": ("GuluShort", 1080, 1920),
+    "timeline": ("GuluShort", 1080, 1920),
+    "long": ("GuluLong", 1920, 1080),
+    "longform": ("GuluLong", 1920, 1080),
 }
+DEFAULT_COMPOSITION = ("GuluShort", 1080, 1920)
 
 FPS = 30
 TAIL = 0.6          # must match calculateMetadata in remotion/src/Root.tsx
@@ -61,14 +72,15 @@ def _slam_time(word, words, s, e):
     return None
 
 
-def _prep_clip(src, dst, seconds):
-    """Normalise a clip to exactly one scene: portrait 1080x1920, 30fps, silent, looped or
+def _prep_clip(src, dst, seconds, width=1080, height=1920):
+    """Normalise a clip to exactly one scene: `width`x`height`, 30fps, silent, looped or
     trimmed to length. Rendering identical, pre-cut clips keeps Remotion fast and means a
     short stock clip can never freeze on its last frame."""
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", str(src),
+        [FF, "-v", "error", "-y", "-stream_loop", "-1", "-i", str(src),
          "-t", f"{seconds + motion.SCENE_TAIL_SECONDS:.2f}", "-an",
-         "-vf", f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps={FPS}",
+         "-vf", (f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                 f"crop={width}:{height},fps={FPS}"),
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
          str(dst)], check=True)
 
@@ -79,7 +91,7 @@ def _decodable_visual(src):
         return False
     try:
         result = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0",
+            [FF, "-v", "error", "-i", str(path), "-map", "0:v:0",
              "-frames:v", "1", "-f", "null", "-"],
             capture_output=True, text=True, timeout=30,
         )
@@ -106,7 +118,7 @@ def _is_valid_video(path):
     return math.isfinite(duration) and duration > 0.1
 
 
-def _prepare_video(src, dst, seconds):
+def _prepare_video(src, dst, seconds, width=1080, height=1920):
     dst = pathlib.Path(dst)
     if dst.exists():
         if _is_valid_video(dst):
@@ -117,7 +129,7 @@ def _prepare_video(src, dst, seconds):
         return None
 
     try:
-        _prep_clip(src, dst, seconds)
+        _prep_clip(src, dst, seconds, width=width, height=height)
     except subprocess.CalledProcessError as error:
         print(f"  video transcode failed for {src}: {error}", flush=True)
 
@@ -134,13 +146,15 @@ def _prepare_video(src, dst, seconds):
     return None
 
 
-def _prepare_still(src, dst, seconds, motion_enabled, aggressive=False, reverse=False):
+def _prepare_still(src, dst, seconds, motion_enabled, aggressive=False, reverse=False,
+                   width=1080, height=1920):
     dst = pathlib.Path(dst)
     if dst.exists() and not _is_valid_video(dst):
         dst.unlink()
     if motion_enabled:
         made = pathlib.Path(motion.still_to_clip(
             src, dst, seconds, aggressive=aggressive, reverse=reverse,
+            width=width, height=height,
         ))
         if made.suffix.lower() == ".mp4":
             if _is_valid_video(made):
@@ -221,7 +235,7 @@ def _render_chunks(comp, output, props, audio, total_frames):
                 raise RuntimeError(f"Remotion produced no frames for {frame_range}")
             video_only = temp / f"video_{index:03d}.mp4"
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-i", str(chunk),
+                [FF, "-v", "error", "-y", "-i", str(chunk),
                  "-map", "0:v:0", "-c:v", "copy", "-an", str(video_only)],
                 check=True,
             )
@@ -234,12 +248,12 @@ def _render_chunks(comp, output, props, audio, total_frames):
         )
         stitched = temp / "stitched.mp4"
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0",
+            [FF, "-v", "error", "-y", "-f", "concat", "-safe", "0",
              "-i", str(concat_list), "-c", "copy", str(stitched)],
             check=True,
         )
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", str(stitched), "-i", str(audio),
+            [FF, "-v", "error", "-y", "-i", str(stitched), "-i", str(audio),
              "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
              "-b:a", "192k", "-movflags", "+faststart", str(temp / "final.mp4")],
             check=True,
@@ -248,7 +262,16 @@ def _render_chunks(comp, output, props, audio, total_frames):
 
 
 def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, layout,
-           beats=None):
+           beats=None, composition=None):
+    """Render one video.
+
+    `layout` is the editorial treatment label (list/explainer/versus/timeline)
+    used by the scheduler and the learning loop — it is NOT a composition id.
+    `composition` selects the Remotion composition when the caller wants a
+    format other than the vertical default, e.g. "longform" for 16:9.
+    """
+    comp, width, height = COMPOSITIONS.get(
+        composition or layout, DEFAULT_COMPOSITION)
     pub = REMOTION / "public" / "a" / str(sid) / channel
     if pub.exists():
         shutil.rmtree(pub)
@@ -267,7 +290,8 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
         if not src:
             _poster_scene(sc, i, meta, use_meta, script)
         elif str(src).lower().endswith((".mp4", ".mov", ".webm")):
-            prepared = _prepare_video(src, pub / f"s{i}.mp4", e - s)
+            prepared = _prepare_video(src, pub / f"s{i}.mp4", e - s,
+                                      width=width, height=height)
             if prepared:
                 sc.update(
                     src=f"a/{sid}/{channel}/{prepared.name}",
@@ -281,6 +305,7 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
                 motion_enabled=os.getenv("MOTION_STILLS", "1") == "1",
                 aggressive=(i == 0),
                 reverse=(i % 2 == 1),
+                width=width, height=height,
             )
             if made:
                 sc.update(src=f"a/{sid}/{channel}/{made.name}", kind=kind)
@@ -323,6 +348,8 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
         "scenes": scenes,
         "shots": [s["src"] for s in scenes if s["src"]],
     }
+    props["width"] = width
+    props["height"] = height
     props["handle"] = lcfg.get("handle", "")
     props["mascot"] = {"size": 96, "opacity": 0.9, "show": True, "cap": True}
     props["endCard"] = True
@@ -341,7 +368,6 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
     out = ROOT / "out" / f"{sid}_{channel}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    comp = "GuluShort"
     total_frames = math.ceil((duration + TAIL) * FPS)
     if total_frames > RENDER_CHUNK_FRAMES:
         _render_chunks(comp, out, props_file, pub / "v.mp3", total_frames)
@@ -366,7 +392,7 @@ def render(sid, channel, lcfg, script, mp3, words_json, duration, shot_paths, la
         thumb_path = ROOT / "out" / f"{sid}_{channel}_thumb.jpg"
         try:
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", "0.5", "-i", str(out),
+                [FF, "-v", "error", "-y", "-ss", "0.5", "-i", str(out),
                  "-frames:v", "1", "-q:v", "2",
                  "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
                         "pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black",

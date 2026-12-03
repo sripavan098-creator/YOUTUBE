@@ -337,13 +337,32 @@ def morning(slot_offset: int = 0, channel_filter=None):
                 except Exception as e:
                     vid_id, privacy = None, "private"
                     print(f"YT upload failed {channel}: {e} (video kept in out/)")
+                    # Park it: re-rendering to recover is expensive, and the render is
+                    # already paid for. drain_uploads() retries with backoff.
+                    try:
+                        db.queue_upload(
+                            sid, channel, video,
+                            meta_path=ROOT / "out" / f"{sid}_{channel}.meta.json",
+                            thumbnail_path=thumbnail, source_url=story["url"], error=e)
+                        print(f"  queued for upload retry ({db.upload_queue_size()} pending)")
+                    except Exception as qe:
+                        print(f"  could not queue upload retry: {qe}")
                 db.set_archetype(sid, archetype)
                 db.set_produced(sid, layout, angle["angle_id"], video, vid_id, privacy)
                 db.set_caption(sid, script.get("ig_caption") or f"#shorts #{channel}")
+                # 'done' means produced. An upload failure lives in uploadq, so the
+                # story is not re-produced and the video is not forgotten.
                 db.set_status(sid, "done")
             except Exception as e:
                 db.set_status(sid, "failed")
                 print(f"story {sid}/{channel} failed: {e}")
+
+    # Retry anything that failed to upload in a previous batch before queueing IG,
+    # so IG only ever points at videos that actually exist on YouTube.
+    try:
+        drain_uploads()
+    except Exception as e:
+        print(f"upload retry pass failed: {e}")
 
     _queue_ig(day, channels)
 
@@ -369,6 +388,56 @@ def _queue_ig(day, channels):
     for n, (sid, channel, path, cap) in enumerate(interleaved[:len(slots)]):
         db.queue_ig(sid, channel, path, cap or f"#shorts #{channel}", slots[n])
     print(f"IG: queued {min(len(interleaved), len(slots))} posts")
+
+
+def drain_uploads(limit=10):
+    """Retry YouTube uploads that failed earlier, without re-rendering.
+
+    Every render that reached disk but not YouTube is parked in uploadq. This
+    drains what is due, so a network blip or an expired token delays a video
+    instead of losing it. Called after each batch and by the scheduler.
+    """
+    due = db.upload_queue_due(limit=limit)
+    if not due:
+        pending = db.upload_queue_size()
+        print(f"uploads: nothing due" + (f" ({pending} waiting on backoff)" if pending else ""))
+        return 0
+    ok = 0
+    for qid, sid, channel, video, meta, thumb, source_url, attempts in due:
+        lcfg = CFG["channels"].get(channel)
+        if not lcfg:
+            db.upload_queue_retry(qid, f"unknown channel {channel!r}")
+            continue
+        if not pathlib.Path(video).is_file():
+            # The render is gone; nothing to retry. Do not spin on it forever.
+            db.upload_queue_retry(qid, f"video missing on disk: {video}")
+            print(f"  upload {qid}: video missing, will retry then give up")
+            continue
+        script = {}
+        if meta and pathlib.Path(meta).is_file():
+            try:
+                script = json.loads(pathlib.Path(meta).read_text(encoding="utf-8"))
+            except Exception as e:
+                print(f"  upload {qid}: meta unreadable ({e}), uploading with defaults")
+        if not script.get("title"):
+            print(f"  upload {qid}: no title metadata, skipping (would upload as filename)")
+            db.upload_queue_retry(qid, "missing title metadata")
+            continue
+        try:
+            vid_id, slot, privacy = publish_yt.upload(
+                channel, lcfg, CFG["yt_step_min"], 0, _clean_dict(script), video,
+                source_url or "", CFG.get("yt_public_after_audit", False),
+                thumbnail=thumb)
+            db.upload_queue_done(qid, vid_id)
+            db.set_produced(sid, script.get("story_format"), script.get("archetype"),
+                            video, vid_id, privacy)
+            ok += 1
+            print(f"  upload {qid} OK -> {vid_id} ({privacy})")
+        except Exception as e:
+            db.upload_queue_retry(qid, e)
+            print(f"  upload {qid} failed (attempt {attempts + 1}): {e}")
+    print(f"uploads: {ok}/{len(due)} landed")
+    return ok
 
 
 def batch1():
@@ -467,14 +536,20 @@ def main():
             schedule.every().day.at("15:30").do(batch2)  # batch 2
         if _SPD >= 4:
             schedule.every().day.at("18:30").do(batch3)  # batch 3
-        schedule.every().tuesday.at("10:00").do(longform.build_all)
-        schedule.every().friday.at("10:00").do(longform.build_all)
+        # Long-form is weekly: one run, one video per channel. Two entries here
+        # would double it as soon as longform_per_week allowed it.
+        schedule.every().monday.at("10:00").do(longform.build_all)
+        # Retry YouTube uploads parked by an earlier failure (token blip, quota,
+        # network). Without this entry those renders sat on disk forever, which is
+        # why finished videos looked "stopped" and never reached the channel.
+        schedule.every(30).minutes.do(drain_uploads)
         schedule.every(15).minutes.do(pump_ig)
         schedule.every(25).days.at("09:00").do(refresh_ig.main)
         schedules = ["06:00 batch0"]
         if _SPD >= 2: schedules.append("10:30 batch1")
         if _SPD >= 3: schedules.append("15:30 batch2")
         if _SPD >= 4: schedules.append("18:30 batch3")
+        schedules.append("drain uploads every 30 min")
         print(f"daemon up — {_SPD} batches/day: {', '.join(schedules)} — next: {schedule.next_run()}")
         while True:
             schedule.run_pending()

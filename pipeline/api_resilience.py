@@ -24,6 +24,10 @@ Free tier limits (as of Nov 2026):
   Together AI: pay-as-you-go (keep as fallback)
   Ollama     : unlimited, requires local GPU
 """
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 
 import os
 import random
@@ -136,10 +140,12 @@ def _call_nvidia_nim(system: str, prompt: str, model: str, temp: float) -> str:
     Rate limit: 40 req/min, no daily cap mentioned
     """
     from openai import OpenAI
+    from pipeline.llm_providers import get_nvidia_model
     key = os.getenv("NVIDIA_API_KEY", "").strip()
     if not key:
         raise RuntimeError("No NVIDIA_API_KEY configured")
-    nvidia_model = "meta/llama-3.3-70b-instruct"
+    # Resolve at call time so NVIDIA_MODEL set after import still applies.
+    nvidia_model = get_nvidia_model(os.getenv("NVIDIA_MODEL", "").strip())
     for attempt in range(MAX_ATTEMPTS):
         try:
             c = OpenAI(
@@ -149,6 +155,7 @@ def _call_nvidia_nim(system: str, prompt: str, model: str, temp: float) -> str:
             )
             result = c.chat.completions.create(
                 model=nvidia_model, temperature=temp, max_tokens=4000,
+                response_format={"type": "json_object"},
                 messages=[{"role": "system", "content": system},
                           {"role": "user",   "content": prompt}],
             ).choices[0].message.content
@@ -231,22 +238,16 @@ def _call_gemini(system: str, prompt: str, model: str, temp: float) -> str:
     raise RuntimeError("Gemini exhausted all attempts")
 
 
-def _call_openrouter(system: str, prompt: str, model: str, temp: float) -> str:
+def _call_openrouter(system: str, prompt: str, model: str, temp: float,
+                     max_tokens: int = 4000) -> str:
     """OpenRouter: access to 100+ models on a single key — great rate-limit buffer."""
     from openai import OpenAI
+    from pipeline.llm_providers import get_openrouter_model
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not key:
         raise RuntimeError("No OPENROUTER_API_KEY configured")
-    # Map our internal model names to OpenRouter equivalents.
-    # Use stable, widely-available models — avoid anything that may get deprecated.
-    # anthropic/claude-3.5-sonnet was removed from OpenRouter in Nov 2026.
-    model_map = {
-        "openai/gpt-oss-120b":     "openai/gpt-4o-mini",
-        "gemini-1.5-flash-latest": "google/gemini-flash-1.5",
-        "gemini-1.5-pro-latest":   "google/gemini-pro-1.5",
-    }
-    # Default: llama-3.3-70b is free-tier friendly and reliably served on OpenRouter
-    or_model = model_map.get(model, "meta-llama/llama-3.3-70b-instruct")
+    # Resolve at call time so OPENROUTER_MODEL set after import still applies.
+    or_model = get_openrouter_model(os.getenv("OPENROUTER_MODEL", "").strip())
     for attempt in range(MAX_ATTEMPTS):
         try:
             c = OpenAI(
@@ -257,7 +258,7 @@ def _call_openrouter(system: str, prompt: str, model: str, temp: float) -> str:
                 timeout=90,
             )
             result = c.chat.completions.create(
-                model=or_model, temperature=temp, max_tokens=4000,
+                model=or_model, temperature=temp, max_tokens=max_tokens,
                 messages=[{"role": "system", "content": system},
                           {"role": "user",   "content": prompt}],
             ).choices[0].message.content
@@ -334,34 +335,60 @@ def _call_ollama(system: str, prompt: str, model: str, temp: float) -> str:
 # Together: pay-as-you-go fallback
 # Ollama: local/unlimited, last resort (requires GPU)
 
+def _ollama_enabled() -> bool:
+    return os.getenv("OLLAMA_ENABLED", "").strip().lower() in ("1", "true", "yes")
+
+
 def _ollama_alive() -> bool:
-    """Return True only if a local Ollama server is reachable on port 11434."""
+    """Return True only if a local Ollama server is reachable."""
     try:
-        requests.get("http://localhost:11434/api/tags", timeout=2)
+        base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+        requests.get(f"{base}/api/tags", timeout=1)
         return True
     except Exception:
         return False
 
 
-# Build the active provider list at import time — skip providers that have
-# no API key or (for Ollama) no running local server.  This prevents the
-# misleading "No CEREBRAS_API_KEY configured" / "Connection refused" noise
-# from appearing in every error log when the keys are simply not set.
-PROVIDERS = [p for p in [
-    ("cerebras",   _call_cerebras)   if os.getenv("CEREBRAS_API_KEY") else None,
-    ("nvidia_nim", _call_nvidia_nim),   # always try — key checked inside
-    ("groq",       _call_groq),          # always try — key checked inside
-    ("gemini",     _call_gemini),        # always try — key checked inside
-    ("openrouter", _call_openrouter) if os.getenv("OPENROUTER_API_KEY") else None,
-    ("together",   _call_together)   if os.getenv("TOGETHER_API_KEY") else None,
-    ("ollama",     _call_ollama)     if _ollama_alive() else None,
-] if p is not None]
+def active_providers() -> list[tuple[str, Callable]]:
+    """Providers usable right now, in failover order.
 
-if not PROVIDERS:
-    print("⚠️  api_resilience: no LLM providers available — check your .env", flush=True)
+    Resolved per call, never at import: keys are usually loaded from .env after
+    this module is imported, and the Ollama probe is a network call that must
+    not run at import time.
+    """
+    chain = []
+    if os.getenv("CEREBRAS_API_KEY", "").strip():
+        chain.append(("cerebras", _call_cerebras))
+    if os.getenv("GROQ_API_KEY", "").strip():
+        chain.append(("groq", _call_groq))
+    if os.getenv("GEMINI_API_KEY", "").strip():
+        chain.append(("gemini", _call_gemini))
+    if os.getenv("NVIDIA_API_KEY", "").strip():
+        chain.append(("nvidia_nim", _call_nvidia_nim))
+    if os.getenv("OPENROUTER_API_KEY", "").strip():
+        chain.append(("openrouter", _call_openrouter))
+    if os.getenv("TOGETHER_API_KEY", "").strip():
+        chain.append(("together", _call_together))
+    if _ollama_enabled() and _ollama_alive():
+        chain.append(("ollama", _call_ollama))
+    return chain
 
 
-def llm(system: str, prompt: str, model: str, temp: float = 0.75) -> str:
+# The failover order used by llm(). Rebound by active_providers() per call;
+# tests patch this attribute directly.
+PROVIDERS = [
+    ("groq",       _call_groq),
+    ("gemini",     _call_gemini),
+    ("nvidia_nim", _call_nvidia_nim),
+    ("openrouter", _call_openrouter),
+    ("cerebras",   _call_cerebras),
+    ("together",   _call_together),
+    ("ollama",     _call_ollama),
+]
+
+
+def llm(system: str, prompt: str, model: str, temp: float = 0.75,
+        gemini_model: str | None = None) -> str:
     """Call the best available LLM provider, auto-failing over through the chain.
 
     - Skips providers whose circuit is open (too many recent failures).
@@ -375,14 +402,16 @@ def llm(system: str, prompt: str, model: str, temp: float = 0.75) -> str:
         raw = llm(system, prompt, model, temp=0.75)
     """
     errors = []
-    for name, fn in PROVIDERS:
+    chain = PROVIDERS or active_providers()
+    for name, fn in chain:
         if not _cb_ok(name):
             print(f"  ⚡ {name}: circuit open — skipping", flush=True)
             errors.append(f"{name}: circuit open")
             continue
         try:
             print(f"  🔁 LLM via {name}...", flush=True)
-            result = fn(system, prompt, model, temp)
+            call_model = gemini_model if (name == "gemini" and gemini_model) else model
+            result = fn(system, prompt, call_model, temp)
             _cb_success(name)
             print(f"  ✅ {name} succeeded", flush=True)
             return result
@@ -404,7 +433,8 @@ def llm(system: str, prompt: str, model: str, temp: float = 0.75) -> str:
 
 # ── TTS resilience (separate from LLM) ────────────────────────────────────────
 
-def tts_with_fallback(text: str, lang: str, output_path: str) -> str:
+def tts_with_fallback(text: str, lang: str, output_path: str,
+                      rate: str | None = None) -> str:
     """Synthesise speech with automatic provider fallback.
 
     Chain: Sarvam (cloned voice) → Sarvam (built-in) → Edge TTS (always works).
@@ -418,7 +448,7 @@ def tts_with_fallback(text: str, lang: str, output_path: str) -> str:
     # Sarvam with up to 3 retries + jitter
     for attempt in range(3):
         try:
-            return _tts.synthesize(text, lang, output_path)
+            return _tts.synthesize(text, lang, output_path, rate=rate)
         except Exception as e:
             code = _status_code(e)
             if code in RETRY_STATUS and attempt < 2:
@@ -447,8 +477,8 @@ def tts_with_fallback(text: str, lang: str, output_path: str) -> str:
         print(f"  ✅ TTS via Edge TTS fallback ({voice})", flush=True)
 
         # Convert to wav if original path expected wav
-        if not output_path.endswith(".mp3") and shutil.which("ffmpeg"):
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp3_path, output_path],
+        if not output_path.endswith(".mp3") and ffmpeg_available():
+            subprocess.run([FF, "-y", "-loglevel", "error", "-i", mp3_path, output_path],
                            check=True)
             return output_path
         return mp3_path
@@ -463,7 +493,7 @@ def provider_status() -> dict:
     now = time.monotonic()
     out = {}
     with _cb_lock:
-        for name, _ in PROVIDERS:
+        for name, _ in (PROVIDERS or active_providers()):
             cb = _CB.get(name, {})
             remaining = max(0, cb.get("open_until", 0) - now)
             out[name] = {

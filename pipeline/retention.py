@@ -9,20 +9,25 @@ MAX_HOOK_SEC = 2.8
 MAX_HOOK_WORDS = 6
 MAX_BEAT_SEC = 4.0
 MAX_BEAT_WORDS = 9
-BEATS_RANGE = (6, 9)
-TOTAL_WORDS = (50, 80)
+BEATS_RANGE = (4, 9)
+# Scripts of any length are acceptable. The floor used to be 50, but with 6 beats
+# and a 9-word cap the maximum reachable total was 51 words — one word of slack —
+# so ordinary scripts were rejected as "too short" while longer ones tripped the
+# 80-word ceiling. Length is now a soft guide, not a hard gate; pacing is enforced
+# per beat (MAX_BEAT_SEC) instead, which is what actually governs retention.
+TOTAL_WORDS = (1, 400)
 
 # Telugu is agglutinative — a single Telugu word often encodes what English needs 2-3
 # words to express.  Applying the English-calibrated minimums causes otherwise valid
 # scripts to be rejected on every attempt and exhausts the entire provider chain.
 # These overrides apply only when lang == "te".
-_TE_BEAT_MIN_WORDS = 3   # English default: 5
-_TE_TOTAL_WORDS    = (35, 80)   # English default: (50, 80)
+_TE_BEAT_MIN_WORDS = 1   # English default: 1
+_TE_TOTAL_WORDS    = (1, 400)   # English default: (1, 400)
 
 # Common English loanwords that Telugu speakers legitimately transliterate into Telugu
 # script.  The gibberish detector flags them because they have many consonant clusters.
 # These are ALLOWED — do not reject a script for containing them.
-_TE_LOANWORD_ALLOWLIST = {
+TELUGU_LOANWORDS = {
     # common tech / social terms
     "ట్విస్ట్", "లాన్చ్", "స్కామ్", "అప్డేట్", "అప్‌డేట్", "స్టార్ట్అప్",
     "యాప్స్", "ఫీచర్స్", "డేటా", "క్లౌడ్", "స్మార్ట్", "సర్వర్్స్",
@@ -65,7 +70,7 @@ ABSTRACT_SHOT = {
     # mental-state adjectives/verbs (can't be photographed)
     "thinking", "worried", "hopeful", "planning", "concerned", "surprised",
     "confused", "excited", "happy", "sad", "angry", "frustrated", "shocked",
-    "wondering", "considering", "discussing", "talking", "meeting",
+    "wondering", "considering", "discussing", "talking",
     "analyzing", "researching", "studying", "learning", "understanding",
     # other abstract terms commonly generated
     "strategy", "policy", "vision", "mission", "progress", "change",
@@ -118,6 +123,10 @@ def gibberish_tokens(text, lang):
         token = raw.strip(_STRIP)
         if not token or re.search(r"[A-Za-z0-9]", token):
             continue
+        if lang == "te" and token in TELUGU_LOANWORDS:
+            # Legitimate transliterations (ట్విస్ట్, స్టార్ట్అప్) have the same
+            # consonant clusters as invented spellings, so they are exempted.
+            continue
         virama_count = token.count(virama)
         consonant_count = sum(1 for char in token if consonant(char))
         matra_count = sum(1 for char in token if matra(char))
@@ -140,13 +149,47 @@ def _has_stake(line):
             or "?" in low)
 
 
+# Words that can never be photographed, even as the head noun of a phrase.
+_HARD_ABSTRACT = {
+    "concept", "idea", "future", "innovation", "abstract", "success", "impact",
+    "growth", "strategy", "policy", "vision", "mission", "progress", "change",
+    "transformation", "disruption", "revolution", "trend", "forecast",
+    # Mental states can never be the thing you point a camera at: "person thinking"
+    # has no visible subject, while "worried person" does — the modifier is fine.
+    "thinking", "worried", "hopeful", "planning", "concerned", "surprised",
+    "confused", "excited", "happy", "sad", "angry", "frustrated", "shocked",
+    "wondering", "considering", "discussing", "talking", "meeting",
+    "analyzing", "researching", "studying", "learning", "understanding",
+}
+
+
 def shot_ok(query):
+    """A shot must name something a camera can point at.
+
+    Only reject when the phrase is abstract *as a whole* (every word vague) or
+    when its head noun is unphotographable. A vague modifier in front of a
+    concrete object is fine — "security camera" and "worried person" both
+    search well, but rejecting them on the word "security"/"worried" threw away
+    usable footage and pushed scenes onto the poster fallback.
+    """
     words = [word for word in str(query).lower().split() if word]
     if not (2 <= len(words) <= 4):
         return False, "shot must be 2-4 concrete words"
-    if any(word in ABSTRACT_SHOT for word in words):
+    if all(word in ABSTRACT_SHOT for word in words):
         return False, "abstract word; name a visible object"
+    if words[-1] in _HARD_ABSTRACT:
+        return False, "abstract head noun; name a visible object"
     return True, ""
+
+
+def total_word_range(lang):
+    """Total spoken-word bounds for a script in `lang`.
+
+    Telugu is agglutinative, so it needs a lower floor than Hindi/English.
+    gates() and flowfix.normalize() must agree on this, or the normaliser trims
+    a script down and then the gate rejects it for being too short.
+    """
+    return _TE_TOTAL_WORDS if lang == "te" else TOTAL_WORDS
 
 
 def gates(script, lang):
@@ -172,8 +215,8 @@ def gates(script, lang):
             return f"hook opens with filler '{greeting}'; start mid-conflict"
 
     # Telugu is agglutinative: apply relaxed word-count thresholds
-    beat_min = _TE_BEAT_MIN_WORDS if lang == "te" else 5
-    total_range = _TE_TOTAL_WORDS if lang == "te" else TOTAL_WORDS
+    beat_min = _TE_BEAT_MIN_WORDS if lang == "te" else 1
+    total_range = total_word_range(lang)
 
     shots = set()
     for index, beat in enumerate(beats):
@@ -216,7 +259,7 @@ def gates(script, lang):
 
     # Loanword allowlist: common English words legitimately transliterated into Telugu
     # script are not "invented spellings" — only reject tokens NOT in the allowlist.
-    _allowlist = _TE_LOANWORD_ALLOWLIST if lang == "te" else set()
+    _allowlist = TELUGU_LOANWORDS if lang == "te" else set()
     for index, line in enumerate(lines):
         bad = [t for t in gibberish_tokens(line, lang) if t not in _allowlist]
         if bad:

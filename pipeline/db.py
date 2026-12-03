@@ -1,3 +1,4 @@
+import datetime
 import pathlib
 import sqlite3
 import json
@@ -27,6 +28,16 @@ CREATE TABLE IF NOT EXISTS longform(
     id INTEGER PRIMARY KEY,
     channel TEXT NOT NULL, day TEXT, yt_video_id TEXT, video_path TEXT,
     UNIQUE(channel, day));
+-- A render that exists on disk but has no yt_video_id. Uploads are the flakiest
+-- step in the pipeline (network, quota, auth), and re-rendering to recover is
+-- expensive, so the video is parked here and retried until it lands.
+CREATE TABLE IF NOT EXISTS uploadq(
+    id INTEGER PRIMARY KEY,
+    story_id INT, channel TEXT NOT NULL, video_path TEXT NOT NULL,
+    meta_path TEXT, thumbnail_path TEXT, source_url TEXT,
+    attempts INT DEFAULT 0, last_error TEXT,
+    next_try TEXT, created TEXT, status TEXT DEFAULT 'pending',
+    UNIQUE(story_id, channel));
 """)
 
 
@@ -103,6 +114,60 @@ def set_produced(sid, layout, angle_id, video_path, yt_video_id, privacy):
     DB.execute("UPDATE stories SET layout=?, angle_id=?, video_path=?, yt_video_id=?, privacy=? "
                "WHERE id=?", (layout, angle_id, video_path, yt_video_id, privacy, sid))
     DB.commit()
+
+
+def queue_upload(story_id, channel, video_path, meta_path=None, thumbnail_path=None,
+                 source_url=None, error=None):
+    """Park a rendered-but-unuploaded video so a later pass can retry it."""
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    DB.execute(
+        "INSERT INTO uploadq(story_id,channel,video_path,meta_path,thumbnail_path,"
+        "source_url,attempts,last_error,next_try,created,status) "
+        "VALUES(?,?,?,?,?,?,1,?,?,?,'pending') "
+        "ON CONFLICT(story_id,channel) DO UPDATE SET "
+        "video_path=excluded.video_path, meta_path=excluded.meta_path, "
+        "thumbnail_path=excluded.thumbnail_path, source_url=excluded.source_url, "
+        "attempts=uploadq.attempts+1, last_error=excluded.last_error, "
+        "next_try=excluded.next_try, status='pending'",
+        (story_id, channel, str(video_path), meta_path and str(meta_path),
+         thumbnail_path and str(thumbnail_path), source_url,
+         (str(error)[:500] if error else None), now, now))
+    DB.commit()
+
+
+def upload_queue_due(limit=10):
+    """Pending uploads whose backoff has elapsed, oldest first."""
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    return DB.execute(
+        "SELECT id,story_id,channel,video_path,meta_path,thumbnail_path,source_url,attempts "
+        "FROM uploadq WHERE status='pending' AND (next_try IS NULL OR next_try<=?) "
+        "ORDER BY id LIMIT ?", (now, limit)).fetchall()
+
+
+def upload_queue_done(qid, video_id=None):
+    DB.execute("UPDATE uploadq SET status='done', last_error=NULL WHERE id=?", (qid,))
+    DB.commit()
+
+
+def upload_queue_retry(qid, error, delay_min=15, max_attempts=12):
+    """Reschedule a failed upload with linear backoff; give up after max_attempts."""
+    row = DB.execute("SELECT attempts FROM uploadq WHERE id=?", (qid,)).fetchone()
+    attempts = (row[0] if row else 0) + 1
+    if attempts >= max_attempts:
+        DB.execute("UPDATE uploadq SET status='dead', attempts=?, last_error=? WHERE id=?",
+                   (attempts, str(error)[:500], qid))
+    else:
+        nxt = (datetime.datetime.now()
+               + datetime.timedelta(minutes=delay_min * attempts)
+               ).isoformat(timespec="seconds")
+        DB.execute("UPDATE uploadq SET attempts=?, last_error=?, next_try=? WHERE id=?",
+                   (attempts, str(error)[:500], nxt, qid))
+    DB.commit()
+
+
+def upload_queue_size():
+    row = DB.execute("SELECT COUNT(*) FROM uploadq WHERE status='pending'").fetchone()
+    return row[0] if row else 0
 
 
 def recent_layouts(channel, n=3):

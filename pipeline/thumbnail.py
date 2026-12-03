@@ -12,6 +12,10 @@ Requires: Pillow (pip install Pillow)
 If Pillow is unavailable it falls back to the ffmpeg frame extract so the pipeline
 never breaks.
 """
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 import os
 import pathlib
 import textwrap
@@ -432,7 +436,7 @@ def make_thumbnails(
     if not yt_ok and video_path and pathlib.Path(video_path).is_file():
         try:
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
+                [FF, "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
                  "-frames:v", "1", "-q:v", "2",
                  "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
                         "pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black",
@@ -446,7 +450,7 @@ def make_thumbnails(
     if not ig_ok and video_path and pathlib.Path(video_path).is_file():
         try:
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
+                [FF, "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
                  "-frames:v", "1", "-q:v", "2",
                  "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,"
                         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black",

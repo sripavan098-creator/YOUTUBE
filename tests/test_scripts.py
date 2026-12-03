@@ -91,7 +91,7 @@ class ScriptValidationTests(unittest.TestCase):
     def test_abstract_shot_prompt_terms_are_rejected(self):
         self.assertEqual(
             retention.shot_ok("person thinking"),
-            (False, "abstract word; name a visible object"),
+            (False, "abstract head noun; name a visible object"),
         )
         self.assertIn("Never use abstract or mental-state adjectives/verbs",
                       scripts.SYS_WRITE)
@@ -190,13 +190,19 @@ class ScriptValidationTests(unittest.TestCase):
 
         self.assertIn("hook is 7 words", scripts.check_script(script))
 
-    def test_rejects_script_outside_total_word_limit(self):
-        script = valid_script()
-        for index, beat in enumerate(script["beats"][1:], 1):
+    def test_accepts_scripts_of_any_length(self):
+        """Length is a soft guide: a short script must not be rejected for being short."""
+        short = valid_script()
+        for index, beat in enumerate(short["beats"][1:], 1):
             beat["line"] = "five short clear factual words" + ("?" if index == 5 else ".")
 
-        self.assertIn("script is", scripts.check_script(script))
-        self.assertIn("need 50-80", scripts.check_script(script))
+        self.assertIsNone(scripts.check_script(short))
+
+        long = valid_script()
+        for beat in long["beats"][1:]:
+            beat["line"] = " ".join(f"word{i}" for i in range(9))
+        long["beats"][-1]["line"] += "?"
+        self.assertIsNone(scripts.check_script(long))
 
     def test_requires_a_supported_story_format_and_topic_specific_cta(self):
         script = valid_script()

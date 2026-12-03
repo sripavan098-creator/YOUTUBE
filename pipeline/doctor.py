@@ -1,3 +1,4 @@
+from pipeline.ffmpeg import ffmpeg_available
 """Preflight: report every missing prerequisite before the first batch runs.
 
     python -m pipeline.doctor
@@ -75,7 +76,7 @@ def main():
 
     results.append(_check("node/npx on PATH",
                           shutil.which("npx") is not None or shutil.which("npx.cmd") is not None))
-    results.append(_check("ffmpeg on PATH", shutil.which("ffmpeg") is not None,
+    results.append(_check("ffmpeg available", ffmpeg_available(),
                           "audio.finish() and render() both shell out to ffmpeg"))
     results.append(_check("remotion node_modules",
                           (ROOT / "remotion" / "node_modules").exists(),

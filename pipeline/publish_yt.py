@@ -14,6 +14,88 @@ IST = ZoneInfo("Asia/Kolkata")
 # ── Shorts-specific tags always appended to maximize Shorts feed discovery ───
 _SHORTS_BOOST_TAGS = ["shorts", "youtubeshorts", "shortsvideo", "viralshorts", "trending"]
 
+# ── Upload resilience ────────────────────────────────────────────────────────
+# A resumable upload is a sequence of HTTP requests. chunksize=-1 puts the whole
+# file in ONE request, so a single dropped connection loses the entire transfer
+# and `.execute()` raises. Chunking makes progress durable: each accepted chunk
+# moves the session forward, and a retry resumes from the last byte the server
+# acknowledged instead of starting over.
+_UPLOAD_CHUNK = 8 * 1024 * 1024      # 8 MiB — multiple of 256 KiB, as the API requires
+_UPLOAD_ATTEMPTS = 8                 # whole-transfer retries (resume keeps progress)
+_UPLOAD_BACKOFF_MAX = 120            # seconds
+
+# Transient conditions worth retrying. Anything else (quota, auth, invalid
+# metadata) fails identically on every attempt, so retrying only wastes time.
+_RETRIABLE_STATUS = {408, 429, 500, 502, 503, 504}
+_RETRIABLE_NAMES = (
+    "ServerNotFoundError", "ConnectionResetError", "ConnectionAbortedError",
+    "BrokenPipeError", "TimeoutError", "Timeout", "RemoteDisconnected",
+    "IncompleteRead", "ProtocolError", "SSLError", "ResumableUploadError",
+    "TransportError", "ServerNotFoundTransportError", "ResponseNotReady",
+    "ReadTimeout", "ConnectTimeout", "ChunkedEncodingError",
+)
+
+
+def _upload_status(exc):
+    """HTTP status carried by a googleapiclient/httplib2 error, or None."""
+    resp = getattr(exc, "resp", None)
+    if resp is not None:
+        code = getattr(resp, "status", None)
+        if code is None and isinstance(resp, dict):
+            code = resp.get("status")
+        if code:
+            try:
+                return int(code)
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _upload_retriable(exc):
+    """True when retrying the same upload could plausibly succeed."""
+    code = _upload_status(exc)
+    if code is not None:
+        return code in _RETRIABLE_STATUS
+    if type(exc).__name__ in _RETRIABLE_NAMES:
+        return True
+    # Socket errors surface wrapped; inspect the whole chain.
+    seen, cur = set(), exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (ConnectionError, TimeoutError, OSError)):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _insert_resumable(request):
+    """Drive a resumable insert to completion, resuming across transient failures.
+
+    next_chunk() returns (status, response); None means the chunk was accepted.
+    On a retriable failure the request object keeps its session URI, so the next
+    attempt continues from the last acknowledged byte.
+    """
+    last_error = None
+    for attempt in range(_UPLOAD_ATTEMPTS):
+        try:
+            while True:
+                status, response = request.next_chunk()
+                if response is not None:
+                    return response
+                if status is not None:
+                    pct = int(getattr(status, "progress", lambda: 0)() * 100)
+                    print(f"  [yt] upload {pct}%", flush=True)
+        except Exception as exc:  # noqa: BLE001 — classified below
+            last_error = exc
+            if not _upload_retriable(exc) or attempt == _UPLOAD_ATTEMPTS - 1:
+                raise
+            wait = min(_UPLOAD_BACKOFF_MAX, 2 ** attempt)
+            print(f"  [yt] upload interrupted ({type(exc).__name__}: {exc}) "
+                  f"-> resume in {wait}s (attempt {attempt + 1}/{_UPLOAD_ATTEMPTS})",
+                  flush=True)
+            time.sleep(wait)
+    raise last_error if last_error else RuntimeError("upload failed")
+
 
 def _first_comment_yt(lang: str) -> str:
     """Seed comment that the YT algorithm reads in the first hour.
@@ -173,8 +255,10 @@ def upload(channel, lcfg, step_min, index, script, video, source_url, public_ok=
         "status": status,
     }
 
-    media = MediaFileUpload(video, chunksize=-1, resumable=True, mimetype="video/mp4")
-    resp = yt.videos().insert(part="snippet,status", body=body, media_body=media).execute()
+    media = MediaFileUpload(video, chunksize=_UPLOAD_CHUNK, resumable=True,
+                            mimetype="video/mp4")
+    request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    resp = _insert_resumable(request)
     video_id = resp["id"]
 
     # ── Upload custom thumbnail ───────────────────────────────────────────────

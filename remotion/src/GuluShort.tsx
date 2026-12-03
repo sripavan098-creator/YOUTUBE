@@ -22,6 +22,8 @@ export type GuluShortProps = {
   handle?: string;
   mascot?: {size?: number; opacity?: number; show?: boolean; cap?: boolean};
   endCard?: boolean;
+  width?: number;
+  height?: number;
 };
 
 const TAIL = 0.6;
@@ -30,7 +32,12 @@ const clean = (s: string) => s.split('').filter((c) => STRIP.indexOf(c) === -1).
 
 export const calculateGuluMetadata: CalculateMetadataFunction<GuluShortProps> = ({props}) => {
   const dur = Number(props.audioDuration) || 10;
-  return {durationInFrames: Math.max(30, Math.ceil((dur + TAIL) * 30)), fps: 30, width: 1080, height: 1920};
+  return {
+    durationInFrames: Math.max(30, Math.ceil((dur + TAIL) * 30)),
+    fps: 30,
+    width: Number(props.width) || 1080,
+    height: Number(props.height) || 1920,
+  };
 };
 
 const SUCCESS: Record<string, string> = {te: 'ధృవీకరించబడింది!', hi: 'वेरिफ़ाई सक्सेस!', en: 'Verified!'};
@@ -79,13 +86,30 @@ const TopicMark: React.FC<{keyword: string; color: string; accent: string}> = ({
   );
 };
 
+const ProgressBar = ({color, accent, u}: {color: string; accent: string; u: number}) => {
+  const frame = useCurrentFrame();
+  const {durationInFrames} = useVideoConfig();
+  const pct = Math.min(1, frame / Math.max(1, durationInFrames - 1));
+  return (
+    <div style={{position: 'absolute', top: Math.round(110 * u), left: 0, right: 0,
+      height: Math.round(10 * u), backgroundColor: 'rgba(255,255,255,.18)'}}>
+      <div style={{width: `${pct * 100}%`, height: '100%', backgroundColor: accent,
+        boxShadow: `0 0 18px ${color}`}} />
+    </div>
+  );
+};
+
 export const GuluShort: React.FC<GuluShortProps> = (props) => {
   const {
     lang, brandName, color, accent, headline, hook, emphasis = [], cta,
     audio, audioDuration, words = [], scenes = [], mascot, handle,
   } = props;
   const frame = useCurrentFrame();
-  const {fps, durationInFrames, height} = useVideoConfig();
+  const {fps, durationInFrames, height, width} = useVideoConfig();
+  const landscape = width > height;
+  // Type is sized against the short edge so 16:9 and 9:16 read at the same
+  // visual weight instead of shrinking to half the frame in landscape.
+  const u = Math.min(width, height) / 1080;
   const t = frame / fps;
 
   const idx = scenes.findIndex((s) => t >= s.start && t < s.end);
@@ -154,7 +178,7 @@ export const GuluShort: React.FC<GuluShortProps> = (props) => {
               <TopicMark keyword={sc?.posterKeyword ?? ''} color={color} accent={accent} />
               {sc?.posterKeyword ? (
                 <div style={{padding: '10px 24px', borderRadius: 999, border: '2px solid ' + accent,
-                             color: accent, background: 'rgba(5, 10, 22, .72)', fontSize: 28,
+                             color: accent, background: 'rgba(5, 10, 22, .72)', fontSize: Math.round(28 * u),
                              fontFamily: 'Inter, system-ui, sans-serif', fontWeight: 800,
                              letterSpacing: 2, textTransform: 'uppercase', textAlign: 'center'}}>
                   {sc.posterKeyword}
@@ -165,7 +189,7 @@ export const GuluShort: React.FC<GuluShortProps> = (props) => {
                              border: '3px solid ' + accent, background: 'rgba(5, 10, 22, .82)',
                              color: '#FFFFFF',
                              fontFamily: 'Inter, Noto Sans Telugu, Noto Sans Devanagari, system-ui, sans-serif',
-                             fontSize: 58, fontWeight: 800, lineHeight: 1.28, textAlign: 'center',
+                             fontSize: Math.round(58 * u), fontWeight: 800, lineHeight: 1.28, textAlign: 'center',
                              textShadow: '0 4px 18px rgba(0,0,0,.8)'}}>
                   {sc.posterText}
                 </div>
@@ -182,12 +206,12 @@ export const GuluShort: React.FC<GuluShortProps> = (props) => {
       </div>
 
       {showHook ? (
-        <div style={{position: 'absolute', top: '15%', left: '50%',
+        <div style={{position: 'absolute', top: landscape ? '22%' : '15%', left: '50%',
                      transform: 'translate(-50%,-50%) scale(' + interpolate(hookIn, [0, 1], [0.7, 1]) + ')',
                      opacity: hookOut, background: 'linear-gradient(120deg,' + color + ',' + accent + ')',
                      color: '#06121A', padding: '18px 34px', borderRadius: 20, border: '4px solid rgba(255,255,255,.92)',
                      fontFamily: 'Inter, Noto Sans Telugu, Noto Sans Devanagari, system-ui, sans-serif',
-                     fontWeight: 800, fontSize: 62, whiteSpace: 'nowrap',
+                     fontWeight: 800, fontSize: Math.round(62 * u), whiteSpace: 'nowrap',
                      boxShadow: '0 22px 50px -16px rgba(0,0,0,.9)'}}>
           {hook}
         </div>
@@ -198,7 +222,7 @@ export const GuluShort: React.FC<GuluShortProps> = (props) => {
                      transform: 'translate(-50%,-50%) scale(' + interpolate(statIn, [0, 1], [0.6, 1]) + ')',
                      opacity: statIn, background: '#060B16', border: '4px solid ' + accent,
                      borderRadius: 22, padding: '12px 30px', color: '#FFFFFF',
-                     fontFamily: 'Inter, system-ui, sans-serif', fontWeight: 800, fontSize: 84,
+                     fontFamily: 'Inter, system-ui, sans-serif', fontWeight: 800, fontSize: Math.round(84 * u),
                      boxShadow: '0 0 60px -10px ' + accent}}>
           {sc.stat}
         </div>
@@ -209,7 +233,7 @@ export const GuluShort: React.FC<GuluShortProps> = (props) => {
                      transform: 'translate(-50%,-50%) scale(' + interpolate(slamP, [0, 1], [1.6, 1]) + ') rotate(-4deg)',
                      opacity: interpolate(t - (slamAt as number), [0, 0.08, 0.42, 0.55], [0, 1, 1, 0]),
                      color: accent, fontFamily: 'Inter, Noto Sans Telugu, Noto Sans Devanagari, system-ui, sans-serif',
-                     fontWeight: 800, fontSize: 128, WebkitTextStroke: '5px #000', textShadow: '0 0 50px ' + accent}}>
+                     fontWeight: 800, fontSize: Math.round(128 * u), WebkitTextStroke: '5px #000', textShadow: '0 0 50px ' + accent}}>
           {sc?.slam}
         </div>
       ) : null}
@@ -217,7 +241,7 @@ export const GuluShort: React.FC<GuluShortProps> = (props) => {
       {line ? (
         <div style={{position: 'absolute', left: 40, right: 40, bottom: capBottom + '%', textAlign: 'center',
                      fontFamily: 'Inter, Noto Sans Telugu, Noto Sans Devanagari, system-ui, sans-serif',
-                     fontWeight: 800, fontSize: 60, lineHeight: 1.32, WebkitTextStroke: '2.5px #000',
+                     fontWeight: 800, fontSize: Math.round(60 * u), lineHeight: 1.32, WebkitTextStroke: '2.5px #000',
                      textShadow: '0 4px 0 #000, 0 0 26px rgba(0,0,0,.95)'}}>
           {line.words.map((w, i) => {
             const active = t >= w.start - 0.03 && t < (w.end ?? w.start + 0.35) + 0.05;
@@ -244,6 +268,8 @@ export const GuluShort: React.FC<GuluShortProps> = (props) => {
         <GuluEndCard from={endFrom} color={color} accent={accent} brandName={brandName}
                      handle={handle ?? ''} cta={cta} />
       ) : null}
+
+      <ProgressBar color={color} accent={accent} u={u} />
 
       <Audio src={staticFile(audio)} />
     </AbsoluteFill>

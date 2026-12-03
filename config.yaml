@@ -14,7 +14,7 @@ channels:
     color: "#FF6B00"
     accent: "#FFD166"
     voice: hi-IN-MadhurNeural
-    rate: "+14%"
+    rate: "+20%"
     pitch: "+3Hz"
     lang: hi
     trends_geo: ["IN"]
@@ -41,7 +41,7 @@ channels:
     color: "#06B6D4"
     accent: "#FFFFFF"
     voice: te-IN-MohanNeural
-    rate: "+14%"
+    rate: "+20%"
     pitch: "+3Hz"
     lang: te
     trends_geo: ["IN-AP", "IN-TG", "IN"]
@@ -61,7 +61,7 @@ channels:
     extra_tags: ["TeluguTech", "AITelugu", "Hyderabad", "TechIndia", "technews", "android", "india"]
 
 stories_per_channel: 8   # raised from 4 → 8 so each of 4 daily batches gets 2 fresh stories
-longform_per_week: 2
+longform_per_week: 1
 layouts: [list, explainer, versus, timeline]
 model_primary: openai/gpt-oss-120b
 model_fallback: gemini-2.5-flash

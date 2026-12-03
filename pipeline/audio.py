@@ -11,6 +11,10 @@ worry about; drop your own files into assets/sfx or assets/music to override):
 The voice stays the master clock: nothing here changes the length of the voice track, so
 the word timings written by voice.synth_beats stay valid for the captions.
 """
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 import glob
 import pathlib
 import random
@@ -41,7 +45,7 @@ _SFX = {
 
 
 def _ffmpeg(args):
-    subprocess.run(["ffmpeg", "-v", "error", "-y"] + args, check=True)
+    subprocess.run([FF, "-v", "error", "-y"] + args, check=True)
 
 
 def _sfx_file(kind):

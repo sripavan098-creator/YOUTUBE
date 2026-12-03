@@ -31,3 +31,9 @@ assets/music/_gen_*
 remotion/public/a/
 cache/
 .remotion/
+remotion/.bundle/
+assets/sfx/_*_generated.wav
+logs/
+
+# agent scratch
+.openhands/

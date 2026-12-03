@@ -1,3 +1,7 @@
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 import asyncio
 import json
 import os
@@ -108,10 +112,10 @@ def _synth_one(text, voice, rate, pitch, volume, mp3_path, words_path,
         try:
             from pipeline import tts as _tts
             wav_path = str(pathlib.Path(mp3_path).with_suffix(".wav"))
-            result = _tts.synthesize(text, lang, wav_path)
+            result = _tts.synthesize(text, lang, wav_path, rate=rate)
             # Convert to MP3 if wav was returned
             if str(result).endswith(".wav") and pathlib.Path(result).exists():
-                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", result,
+                subprocess.run([FF, "-v", "error", "-y", "-i", result,
                                 "-c:a", "libmp3lame", "-q:a", "2", mp3_path], check=True)
             elif str(result).endswith(".mp3"):
                 # Edge TTS wrote directly to mp3
@@ -164,7 +168,7 @@ def _wav_len(path):
 
 
 def _ff(args):
-    subprocess.run(["ffmpeg", "-v", "error", "-y"] + args, check=True)
+    subprocess.run([FF, "-v", "error", "-y"] + args, check=True)
 
 
 def synth_beats(beats, lcfg, workdir, mp3_out):

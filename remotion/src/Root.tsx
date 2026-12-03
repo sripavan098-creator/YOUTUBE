@@ -72,6 +72,27 @@ export const RemotionRoot = () => (
           headline: "", hook: "", emphasis: [], cta: "", audio: "", audioDuration: 10,
           words: [], scenes: [], shots: [], handle: "",
           mascot: {size: 96, opacity: 0.9, show: true, cap: true}, endCard: true,
+          width: 1080, height: 1920,
+        }}
+      />
+
+      {/* Weekly long-form: same component, 16:9. Width/height travel in props so
+          calculateGuluMetadata can size the composition; the layout inside scales
+          its type against the short edge. */}
+      <Composition
+        id="GuluLong"
+        component={GuluShort}
+        calculateMetadata={calculateGuluMetadata}
+        durationInFrames={300}
+        fps={30}
+        width={1920}
+        height={1080}
+        defaultProps={{
+          lang: "te", brandName: "Tech Muchatlu", color: "#06B6D4", accent: "#FF6B00",
+          headline: "", hook: "", emphasis: [], cta: "", audio: "", audioDuration: 10,
+          words: [], scenes: [], shots: [], handle: "",
+          mascot: {size: 96, opacity: 0.9, show: true, cap: true}, endCard: true,
+          width: 1920, height: 1080,
         }}
       />
 </>
