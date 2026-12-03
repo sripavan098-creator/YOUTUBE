@@ -116,6 +116,47 @@ def _kind(lang):
     return None, None, None
 
 
+# Product and company names that are correctly written in Latin script because that is
+# how people say them. Everything else in Latin script inside a Hindi/Telugu line is
+# untranslated English, which is the single most common way a script sounds machine-made.
+LATIN_ALLOWED = {
+    "upi", "api", "ai", "gpt", "gst", "it", "ceo", "cto", "5g", "4g", "usb", "gpu",
+    "cpu", "ram", "ssd", "otp", "kyc", "ipo", "app", "apps", "ios", "url", "sms",
+    "ip", "vr", "ar", "pc", "tv", "led", "oled", "amoled", "nfc", "qr", "atm",
+    "flipkart", "amazon", "google", "openai", "microsoft", "apple", "meta", "nvidia",
+    "samsung", "xiaomi", "redmi", "realme", "oneplus", "oppo", "vivo", "motorola",
+    "nokia", "sony", "intel", "amd", "qualcomm", "tsmc", "asml", "nist", "wifi",
+    "android", "windows", "chrome", "whatsapp", "instagram", "facebook", "youtube",
+    "twitter", "telegram", "netflix", "spotify", "paytm", "phonepe", "gpay",
+    "reliance", "jio", "airtel", "vi", "bsnl", "tata", "mahindra", "ola", "uber",
+    "swiggy", "zomato", "meesho", "myntra", "nykaa", "snapdeal", "paypal", "visa",
+    "mastercard", "rupay", "openrouter", "groq", "gemini", "chatgpt", "copilot",
+    "github", "linux", "python", "javascript", "typescript", "react", "node",
+    "aws", "azure", "oracle", "sap", "ibm", "dell", "hp", "lenovo", "asus", "acer",
+    "u", "s", "e", "x", "b", "ai", "k", "m", "g",
+}
+
+
+def latin_runs(line):
+    """Latin-script words in a line that are not legitimate proper nouns.
+
+    The prompt already says "no Latin letters at all", but nothing enforced it, so
+    scripts shipped with phrases like "U.S. government guidance" sitting inside a
+    Telugu sentence. That reads as translated, not written, and it is exactly what a
+    human reviewer flags as machine-generated.
+    """
+    out = []
+    for raw in str(line).split():
+        token = raw.strip(_STRIP).lower()
+        token = token.replace("'s", "").replace("\u2019s", "")
+        if not token or not re.search(r"[a-z]", token):
+            continue
+        if token in LATIN_ALLOWED:
+            continue
+        out.append(raw.strip(_STRIP))
+    return out
+
+
 def gibberish_tokens(text, lang):
     """Detect invented native-script transliterations as a safety net."""
     consonant, matra, virama = _kind(lang)
@@ -228,6 +269,15 @@ def gates(script, lang):
     # Telugu is agglutinative: apply relaxed word-count thresholds
     beat_min = _TE_BEAT_MIN_WORDS if lang == "te" else 1
     total_range = total_word_range(lang)
+
+    # Untranslated English inside a native line is the clearest tell of a machine-made
+    # script, and the prompt's "no Latin letters" rule was never enforced.
+    if lang in ("hi", "te"):
+        for index, line in enumerate(lines):
+            stray = latin_runs(line)
+            if stray:
+                return (f"beat {index} has untranslated English {stray}; "
+                        f"write it in native script as people say it")
 
     shots = set()
     for index, beat in enumerate(beats):
