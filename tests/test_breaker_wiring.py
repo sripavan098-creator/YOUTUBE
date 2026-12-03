@@ -76,15 +76,17 @@ class ScriptPathGeminiModelFallbackTests(unittest.TestCase):
         def fake_post(url, **kw):
             name = url.split("/models/")[1].split(":")[0]
             seen.append(name)
-            if name == "gemini-2.5-flash":
+            # 404 whatever leads the chain, so the walk is exercised whatever the
+            # alias list currently contains.
+            if len(seen) == 1:
                 return self._resp(404)
             return self._resp(200, '{"ok": 1}')
 
         with mock.patch.object(scripts, "gemini_keys", return_value=["k"]), \
              mock.patch("pipeline.scripts.requests.post", side_effect=fake_post):
-            out = scripts._gemini("sys", "prompt", "gemini-2.5-flash")
+            out = scripts._gemini("sys", "prompt", "gemini-flash-latest")
 
         self.assertEqual(out, '{"ok": 1}')
-        self.assertIn("gemini-2.5-flash", seen)
+        self.assertEqual(seen[0], "gemini-flash-latest")
         self.assertGreater(len(seen), 1,
                            "should have tried a fallback model name after the 404")
