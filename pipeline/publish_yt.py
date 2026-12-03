@@ -293,8 +293,17 @@ def upload(channel, lcfg, step_min, index, script, video, source_url, public_ok=
         ).execute()
         print(f"  [yt] first comment seeded for {video_id}", flush=True)
     except Exception as e:
-        # Non-fatal — comments may be disabled or API quota exceeded
-        print(f"  [yt] first comment skipped: {e}", flush=True)
+        # Non-fatal — comments may be disabled or API quota exceeded. The usual
+        # cause is a token minted before youtube.force-ssl was in SCOPES: the API
+        # answers 403 "insufficient permissions", which reads like a channel
+        # problem but only needs a re-auth. Say so, and say how.
+        text = str(e)
+        if "403" in text or "insufficient permissions" in text.lower():
+            print("  [yt] first comment needs the youtube.force-ssl scope.\n"
+                  f"       Re-authorise this channel: python -m pipeline.auth {channel}\n"
+                  "       (details: python -m pipeline.doctor)", flush=True)
+        else:
+            print(f"  [yt] first comment skipped: {e}", flush=True)
 
     return video_id, slot.isoformat(), status["privacyStatus"]
 

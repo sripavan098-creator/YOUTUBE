@@ -21,6 +21,7 @@ import os
 import pathlib
 import random
 import time
+import time
 
 import requests
 
@@ -101,19 +102,33 @@ def _cache_path(query: str, source: str) -> pathlib.Path:
     return CACHE_DIR / f"{h}.jpg"
 
 
-def _download(url: str, dest: pathlib.Path) -> bool:
-    """Download a URL to dest. Returns True on success."""
-    try:
-        r = requests.get(url, timeout=_TIMEOUT, stream=True,
-                         headers={"User-Agent": "ShortsPipeline/1.0"})
-        r.raise_for_status()
-        with open(dest, "wb") as f:
-            for chunk in r.iter_content(8192):
-                f.write(chunk)
-        return True
-    except Exception as e:
-        print(f"  [images] download failed: {e}", flush=True)
-        return False
+def _download(url: str, dest: pathlib.Path, attempts: int = 3) -> bool:
+    """Download a URL to dest, backing off on 429.
+
+    The CDN rate-limits bursts: a batch fetches several images at once, so the
+    first 429 used to drop the scene to a poster. A short wait is almost always
+    enough, and the cache means a retry never re-downloads the same image.
+    """
+    for attempt in range(attempts):
+        try:
+            r = requests.get(url, timeout=_TIMEOUT, stream=True,
+                             headers={"User-Agent": "ShortsPipeline/1.0"})
+            if r.status_code == 429 and attempt < attempts - 1:
+                wait = 2 ** attempt
+                print(f"  [images] 429, retrying in {wait}s", flush=True)
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            with open(dest, "wb") as f:
+                for chunk in r.iter_content(8192):
+                    f.write(chunk)
+            return True
+        except Exception as e:
+            if attempt == attempts - 1:
+                print(f"  [images] download failed: {e}", flush=True)
+                return False
+            time.sleep(2 ** attempt)
+    return False
 
 
 # ── Source implementations ────────────────────────────────────────────────────

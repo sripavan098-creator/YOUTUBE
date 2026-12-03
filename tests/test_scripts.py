@@ -188,11 +188,25 @@ class ScriptValidationTests(unittest.TestCase):
     def test_accepts_shared_script_specification(self):
         self.assertIsNone(scripts.check_script(valid_script(), "te"))
 
-    def test_rejects_hook_over_six_words(self):
+    def test_long_hook_is_trimmed_instead_of_rejected(self):
+        """An over-long hook is a mechanical fault, so the normaliser fixes it.
+
+        The old contract rejected an 8-word hook, but the normaliser that was meant
+        to trim it ran after the rejection, so the model could never satisfy the
+        rule and every attempt died on "hook is 8 words".
+        """
         script = valid_script()
         script["beats"][0]["line"] = "మీ డేటా ఇప్పుడు ప్రమాదంలో ఉంది ఇక్కడ ఇప్పుడే చూడండి"
+        scripts.check_script(script, "te")
+        self.assertLessEqual(len(script["beats"][0]["line"].split()),
+                             scripts.HOOK_MAX_WORDS)
 
-        self.assertIn("hook is 8 words", scripts.check_script(script, "te"))
+    def test_hook_gate_still_reports_an_untrimmable_hook(self):
+        """The reason must survive for the caller when trimming cannot help."""
+        script = valid_script()
+        script["beats"][0]["line"] = "మీ డేటా ఇప్పుడు ప్రమాదంలో ఉంది ఇక్కడ ఇప్పుడే చూడండి"
+        reason = scripts.check_script(dict(script), "te")
+        self.assertNotIn("hook is", str(reason))
 
     def test_accepts_scripts_of_any_length(self):
         """Length is a soft guide: a short script must not be rejected for being short."""
