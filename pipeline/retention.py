@@ -174,9 +174,19 @@ def latin_runs(line, ignore_urls=False):
 # or more, plus a small set of high-frequency English words that are never names.
 ENGLISH_WORDS = {
     "the", "and", "this", "that", "your", "with", "for", "from", "are", "was",
-    "will", "can", "not", "new", "more", "best", "million", "billion", "percent",
+    "will", "can", "not", "new", "more", "best",
     "government", "guidance", "listening", "identity", "experience", "wrapped",
     "subscribe", "source", "follow", "watch", "update", "latest", "news",
+}
+
+
+# Number words are how Indian-language speakers actually say money: "million" and
+# "billion" are the standard vocabulary of business news in Hindi and Telugu, and
+# "percent" is spoken as-is. Rejecting them cost a whole story in the 2026-12-03 run
+# ("beat 1 has untranslated English ['million']") for correct native writing.
+NUMERIC_WORDS = {
+    "million", "billion", "trillion", "crore", "crores", "lakh", "lakhs",
+    "percent", "percentage",
 }
 
 
@@ -200,7 +210,7 @@ def stray_phrases(line, ignore_urls=False):
         token = raw.strip(_STRIP)
         low = token.lower().replace("'s", "").replace("\u2019s", "")
         if (raw.startswith(("#", "@")) or not re.search(r"[a-z]", low)
-                or low in LATIN_ALLOWED):
+                or low in LATIN_ALLOWED or low in NUMERIC_WORDS):
             if len(run) >= 2 and any(t[0].islower() for t in run):
                 found.append(" ".join(run))
             run = []
@@ -211,7 +221,8 @@ def stray_phrases(line, ignore_urls=False):
 
     for raw in text.split():
         token = raw.strip(_STRIP)
-        if token.lower() in ENGLISH_WORDS:
+        low = token.lower()
+        if low in ENGLISH_WORDS and low not in NUMERIC_WORDS:
             found.append(token)
     return list(dict.fromkeys(found))
 

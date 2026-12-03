@@ -432,7 +432,25 @@ def _providers(cfg):
             continue
         seen.add(name)
         candidates.append((name, fn, primary))
-    return candidates
+    return _available_first(candidates)
+
+
+def _available_first(candidates):
+    """Put providers that are not currently paused at the front.
+
+    Groq sits first in config and used to be tried on every single story even after
+    flowfix recorded a TPD pause, so each story paid the full Groq backoff before
+    reaching a provider with headroom. The log for one 4-story run spent about 15
+    minutes per story doing exactly that.
+    """
+    from pipeline.flowfix import GROQ
+
+    def paused(name):
+        if name != "groq":
+            return False
+        return time.time() < getattr(GROQ, "dead_until", 0)
+
+    return sorted(candidates, key=lambda candidate: paused(candidate[0]))
 
 
 def _dump(tag, text):
@@ -635,12 +653,19 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                     data = L.judge(data, lcfg.get("lang"))
                     retention_reason = R.gates(data, lcfg.get("lang"))
                     if retention_reason:
+                        print(f"  post-language gate rejected: {retention_reason}", flush=True)
+                        _dump(f"{slug}_{model.replace('/', '-')}_langfix", raw)
+                        if attempt:
+                            # A model that fails the gate twice is not converging. The
+                            # remaining providers each get their own full attempt, which
+                            # is both cheaper and more likely to succeed than a third
+                            # pass with the same model.
+                            errors.append(f"{name}#{attempt + 1}: {retention_reason}")
+                            break
                         feedback = (
                             "\n\nYOUR LANGFIX/JUDGE OUTPUT WAS REJECTED: "
                             f"{retention_reason}. Fix exactly that and return the full JSON."
                         )
-                        print(f"  post-language gate rejected: {retention_reason}", flush=True)
-                        _dump(f"{slug}_{model.replace('/', '-')}_langfix", raw)
                         continue
                     retention_score, retention_notes = R.score(data, lcfg.get("lang"))
                     print(
