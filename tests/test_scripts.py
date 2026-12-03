@@ -27,13 +27,13 @@ def valid_script():
             beat["stat"] = "₹2"
         beats.append(beat)
     return {
-        "title": "A useful technology update",
-        "claim": "This update changes how people use a service.",
-        "supporting_facts": ["Fact one", "Fact two", "Fact three"],
-        "hook_text": "A clear claim",
+        "title": "ఇది ఒక ఉపయోగకరమైన సాంకేతిక అప్డేట్",
+        "claim": "ఈ అప్డేట్ ప్రజలు సేవను ఎలా ఉపయోగిస్తారో మారుస్తుంది.",
+        "supporting_facts": ["మొదటి విషయం", "రెండవ విషయం", "మూడవ విషయం"],
+        "hook_text": "మీ డేటా ప్రమాదంలో ఉంది?",
         "story_format": "explainer",
-        "cta_text": "What would you choose?",
-        "cta_screen": "5 brand list - bio link",
+        "cta_text": "మీరు ఏమి ఎంచుకుంటారు?",
+        "cta_screen": "గైడ్ లింక్ బయోలో ఉంది",
         "beats": beats,
         "hashtags": ["#technology"],
     }

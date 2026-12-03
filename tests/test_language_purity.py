@@ -103,3 +103,49 @@ class ClauseBoundarySplitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MetadataLanguageTests(unittest.TestCase):
+    """The title and description are read before the video is played.
+
+    They were never checked, so an English title could sit on a Telugu video.
+    """
+
+    def _script(self):
+        return {
+            "beats": [
+                {"line": "మీ డేటా ప్రమాదంలో ఉంది?", "shot": "phone screen",
+                 "role": "hook"},
+                {"line": "ఇది నిజమైన సమాచారం ఇక్కడ ఉంది.", "shot": "office building",
+                 "role": "fact"},
+                {"line": "మార్చి నెలలో ఇది జరిగింది.", "shot": "calendar page",
+                 "role": "rehook", "stat": "₹3,000 కోట్లు"},
+                {"line": "మీరు ఏమి అనుకుంటున్నారు?", "shot": "crowd walking",
+                 "role": "payoff"},
+            ],
+            "title": "మీ డేటా ప్రమాదంలో ఉంది",
+            "description": "ఈ వార్త ముఖ్యం.",
+            "cta_text": "మీరు ఏమి అనుకుంటున్నారు?",
+            "cta_screen": "గైడ్ లింక్ బయోలో ఉంది",
+        }
+
+    def test_english_title_is_rejected(self):
+        script = self._script()
+        script["title"] = "UPI data danger explained"
+        self.assertIn("title has untranslated English",
+                      retention.gates(script, "te"))
+
+    def test_english_description_is_rejected(self):
+        script = self._script()
+        script["description"] = "NIST Post-Quantum Cryptography standards."
+        self.assertIn("description has untranslated English",
+                      retention.gates(script, "te"))
+
+    def test_urls_hashtags_and_handles_are_allowed_in_metadata(self):
+        script = self._script()
+        script["description"] = (
+            "గైడ్ చూడండి https://example.com/guide #technology @channel")
+        self.assertIsNone(retention.gates(script, "te"))
+
+    def test_native_metadata_passes(self):
+        self.assertIsNone(retention.gates(self._script(), "te"))
