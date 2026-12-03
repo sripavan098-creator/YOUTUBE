@@ -205,6 +205,27 @@ def _call_groq(system: str, prompt: str, model: str, temp: float) -> str:
     raise RuntimeError("Groq exhausted all attempts")
 
 
+# Real Gemini model names, tried in order when a name returns 404. Google retires and
+# renames models, and a key can be scoped to a subset of them, so hardcoding one name
+# makes the whole fallback chain die on a rename. A 404 means "this key cannot see that
+# model", not "the key is bad" — so move to the next name instead of giving up.
+GEMINI_MODEL_FALLBACKS = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-flash-latest",
+    "gemini-1.5-flash",
+]
+
+
+def _gemini_model_chain(model: str) -> list[str]:
+    """The requested model first, then the known-good names, without duplicates."""
+    chain = [model]
+    for candidate in GEMINI_MODEL_FALLBACKS:
+        if candidate not in chain:
+            chain.append(candidate)
+    return chain
+
+
 def _call_gemini(system: str, prompt: str, model: str, temp: float) -> str:
     from pipeline.provider_keys import gemini_keys
     keys = gemini_keys()
@@ -213,20 +234,30 @@ def _call_gemini(system: str, prompt: str, model: str, temp: float) -> str:
     for key in keys:
         for attempt in range(MAX_ATTEMPTS):
             try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    headers={"x-goog-api-key": key},
-                    json={"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}],
-                          "generationConfig": {"responseMimeType": "application/json",
-                                               "temperature": temp}},
-                    timeout=90)
-                if r.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
-                    wait = _jitter(BASE_DELAY, attempt)
-                    print(f"  Gemini {r.status_code} → retry in {wait:.1f}s", flush=True)
-                    time.sleep(wait)
-                    continue
-                r.raise_for_status()
-                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                for name in _gemini_model_chain(model):
+                    r = requests.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{name}:generateContent",
+                        headers={"x-goog-api-key": key},
+                        json={"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}],
+                              "generationConfig": {"responseMimeType": "application/json",
+                                                   "temperature": temp}},
+                        timeout=90)
+                    if r.status_code == 404:
+                        print(f"  Gemini model {name} not available for this key (404), "
+                              f"trying next name", flush=True)
+                        continue
+                    if r.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:
+                        wait = _jitter(BASE_DELAY, attempt)
+                        print(f"  Gemini {r.status_code} → retry in {wait:.1f}s", flush=True)
+                        time.sleep(wait)
+                        break
+                    r.raise_for_status()
+                    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                else:
+                    # Every known name 404'd on this key: the key cannot reach Gemini at
+                    # all, so stop retrying it and let the chain fall through.
+                    raise RuntimeError(
+                        f"no Gemini model available for this key (tried {_gemini_model_chain(model)})")
             except requests.HTTPError as e:
                 code = _status_code(e)
                 if code in RETRY_STATUS and attempt < MAX_ATTEMPTS - 1:

@@ -232,3 +232,32 @@ class ScriptValidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShotAndCtaGateRegressionTests(unittest.TestCase):
+    """Gates that rejected the model's own natural output.
+
+    Both of these killed real production runs: a five-word shot failed every retry
+    until the story was abandoned, and the configured CTA was rejected because the
+    channel's own "guide" promise was missing from CTA_REASON.
+    """
+
+    def test_five_word_concrete_shot_is_accepted(self):
+        for shot in ("indian person looking at phone",
+                     "person looking at laptop india"):
+            self.assertTrue(retention.shot_ok(shot)[0], shot)
+
+    def test_single_word_and_runaway_shots_are_still_rejected(self):
+        self.assertFalse(retention.shot_ok("phone")[0])
+        self.assertFalse(retention.shot_ok("a b c d e f g")[0])
+
+    def test_abstract_shots_are_still_rejected(self):
+        self.assertFalse(retention.shot_ok("future technology")[0])
+        self.assertFalse(retention.shot_ok("person thinking")[0])
+
+    def test_configured_cta_satisfies_the_reason_to_act_gate(self):
+        for cta in ("गाइड का लिंक बायो में है। रोज़ फ़ॉलो करें",
+                    "గైడ్ లింక్ బయోలో ఉంది. రోజూ ఫాలో అవ్వండి"):
+            self.assertTrue(
+                any(reason in cta.lower() for reason in retention.CTA_REASON),
+                f"configured CTA fails the gate: {cta}")

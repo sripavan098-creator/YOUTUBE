@@ -189,3 +189,55 @@ class LLMFallbackTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeminiModelFallbackTests(unittest.TestCase):
+    """A 404 means "this key cannot see that model name", not "the key is dead".
+
+    Production hit 404 on gemini-2.5-flash and the whole provider was abandoned,
+    which dropped the script chain onto one overloaded Groq key.
+    """
+
+    def _response(self, status, text="ok"):
+        class _Resp:
+            status_code = status
+
+            def raise_for_status(self):
+                if status >= 400:
+                    raise api_resilience.requests.HTTPError(response=self)
+
+            def json(self):
+                return {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+
+        return _Resp()
+
+    def test_404_walks_to_the_next_model_name(self):
+        seen = []
+
+        def fake_post(url, **kwargs):
+            name = url.split("/models/")[1].split(":")[0]
+            seen.append(name)
+            return self._response(404 if name == "gemini-2.5-flash" else 200, "hello")
+
+        with patch.object(api_resilience, "requests") as req, \
+             patch("pipeline.provider_keys.gemini_keys", return_value=["k1"]):
+            req.post.side_effect = fake_post
+            req.HTTPError = __import__("requests").HTTPError
+            out = api_resilience._call_gemini("sys", "prompt", "gemini-2.5-flash", 0.5)
+
+        self.assertEqual(out, "hello")
+        self.assertEqual(seen[0], "gemini-2.5-flash")
+        self.assertGreater(len(seen), 1, "did not try another model name")
+
+    def test_chain_keeps_the_requested_model_first_and_dedupes(self):
+        chain = api_resilience._gemini_model_chain("gemini-2.5-flash")
+        self.assertEqual(chain[0], "gemini-2.5-flash")
+        self.assertEqual(len(chain), len(set(chain)))
+
+    def test_all_names_404_raises_instead_of_hanging(self):
+        with patch.object(api_resilience, "requests") as req, \
+             patch("pipeline.provider_keys.gemini_keys", return_value=["k1"]):
+            req.post.return_value = self._response(404)
+            req.HTTPError = __import__("requests").HTTPError
+            with self.assertRaises(RuntimeError):
+                api_resilience._call_gemini("sys", "prompt", "gemini-2.5-flash", 0.5)
