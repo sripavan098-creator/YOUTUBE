@@ -1,3 +1,6 @@
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
 import html
 import pathlib
 import sqlite3
@@ -16,7 +19,7 @@ def make_thumbnail(video: pathlib.Path) -> pathlib.Path:
         return thumb
     subprocess.run(
         [
-            "ffmpeg",
+            FF,
             "-v",
             "error",
             "-y",

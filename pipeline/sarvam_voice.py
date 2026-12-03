@@ -117,7 +117,7 @@ def synth_sarvam(
     lang: str,
     wav_out: str,
     voice_id: str = None,
-    pace: float = 1.10,
+    pace: float = 1.15,
     temperature: float = 0.75,
     attempts: int = 3,
 ) -> float:
@@ -125,7 +125,7 @@ def synth_sarvam(
 
     - voice_id: a cloned voice_id from register_voice(), or None to use the default
       built-in Sarvam voice for the channel language.
-    - pace: 0.5-2.0; 1.10 is slightly faster than neutral — natural for Shorts.
+    - pace: 0.5-2.0; 1.15 is slightly faster than neutral — natural for Shorts.
     - temperature: 0.5-1.0; higher = more expressive. 0.75 for Hindi, 0.65 for Telugu.
     - enable_preprocessing=True: Sarvam reads numbers, symbols and English words naturally.
     """

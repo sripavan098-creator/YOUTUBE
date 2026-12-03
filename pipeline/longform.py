@@ -80,7 +80,8 @@ def _built_this_week(channel):
 
 def build_for_channel(channel):
     lcfg = CFG["channels"][channel]
-    since = (datetime.date.today() - datetime.timedelta(days=4)).isoformat()
+    # The daemon runs this once a week, so the window is the full week.
+    since = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
     items = db.week_stories(since, channel)
     if len(items) < 4:
         print(f"longform {channel}: only {len(items)} stories, need 4")
@@ -96,9 +97,11 @@ def build_for_channel(channel):
     (ROOT / "out").mkdir(exist_ok=True)
 
     duration = voice.synth(script["script"], lcfg["voice"], lcfg["rate"], str(mp3), str(words))
-    shots = visuals.fetch_shots(script["shots"], ROOT / "out" / f"shots_long_{channel}_{stamp}")
-    video = render.render(f"long_{stamp}", channel, lcfg, script, str(mp3), str(words),
-                          duration, shots, layout="explainer")
+    shots = visuals.fetch_shots(script["shots"], ROOT / "out" / f"shots_long_{channel}_{stamp}",
+                                landscape=True)
+    video, _yt_thumb, _ig_cover = render.render(
+        f"long_{stamp}", channel, lcfg, script, str(mp3), str(words),
+        duration, shots, layout="explainer", composition="longform")
 
     vid_id, slot, privacy = publish_yt.upload(
         channel, lcfg, 0, 0, script, video, "https://youtube.com",

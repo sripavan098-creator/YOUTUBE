@@ -1,4 +1,8 @@
 """Convert still photos into moving portrait shots and optionally enhance audio."""
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 import os
 import pathlib
 import shutil
@@ -6,27 +10,31 @@ import subprocess
 
 
 FPS = 30
+SCENE_TAIL_SECONDS = 1.0
 
 
-def still_to_clip(src, dst, seconds, aggressive=False, reverse=False):
+def still_to_clip(src, dst, seconds, aggressive=False, reverse=False,
+                  width=1080, height=1920):
     seconds = max(0.6, float(seconds))
     rate = 0.0035 if aggressive else 0.0012
     if reverse:
         zoom = f"max(1.18-{rate}*on,1.0)"
     else:
         zoom = f"min(1.0+{rate}*on,1.18)"
+    # Oversample 2x before zoompan so the pan never samples from upscaled pixels.
+    ow, oh = width * 2, height * 2
     vf = (
-        "scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,"
+        f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh},"
         f"zoompan=z='{zoom}':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-        f":s=1080x1920:fps={FPS}"
+        f":s={width}x{height}:fps={FPS}"
     )
     try:
         subprocess.run(
             [
-                "ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(src),
-                "-vf", vf, "-t", f"{seconds + 0.15:.2f}", "-an",
+                FF, "-v", "error", "-y", "-loop", "1", "-i", str(src),
+                "-vf", vf, "-t", f"{seconds + SCENE_TAIL_SECONDS:.2f}", "-an",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-                "-pix_fmt", "yuv420p", str(dst),
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst),
             ],
             check=True,
         )
@@ -40,7 +48,7 @@ def still_to_clip(src, dst, seconds, aggressive=False, reverse=False):
 
 def enhance_audio(voice, beats, out_mp3, music_dir="assets/music"):
     """Optional whoosh, bed, and loudness pass; never changes beat timings."""
-    if os.getenv("AUDIO_ENHANCE", "0") != "1" or not shutil.which("ffmpeg"):
+    if os.getenv("AUDIO_ENHANCE", "0") != "1" or not ffmpeg_available():
         return voice
     tracks = []
     music_path = pathlib.Path(music_dir)
@@ -82,7 +90,7 @@ def enhance_audio(voice, beats, out_mp3, music_dir="assets/music"):
     )
     try:
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y"] + inputs
+            [FF, "-v", "error", "-y"] + inputs
             + ["-filter_complex", filter_complex, "-map", "[aout]",
                "-codec:a", "libmp3lame", "-qscale:a", "2", str(out_mp3)],
             check=True,

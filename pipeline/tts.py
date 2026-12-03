@@ -1,4 +1,8 @@
-import os, base64, pathlib, subprocess, shutil, requests, time, random
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
+import os, base64, pathlib, subprocess, shutil, requests, time, random, re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Retry config for TTS calls
@@ -29,25 +33,57 @@ SARVAM_VOICES = {
 GEMINI_VOICES = {"hi": os.getenv("TTS_VOICE_HI", "Charon"), "te": os.getenv("TTS_VOICE_TE", "Charon")}
 GEMINI_STYLE = "energetic, crisp tech-news anchor; fast-paced but clearly articulated"
 
-def _sarvam_tts(text, lang, wav_path):
-    """Primary: Sarvam AI (Minimal payload to support cloned 'svc-' voices)"""
+def _sarvam_tts(text, lang, wav_path, rate=None):
+    """Primary: Sarvam AI (Minimal payload to support cloned 'svc-' voices)
+
+    rate is the channel's configured speaking rate ("+20%"), mapped onto Sarvam's
+    0.5-2.0 pace. Without it the config rate is silently ignored and the voice
+    reads at Sarvam's neutral default, which sounds slow next to Shorts pacing.
+    """
     if not SARVAM_API_KEY:
         raise ValueError("No SARVAM_API_KEY")
+
+    # "+20%" -> 1.50. Reuse voice._sarvam_pace so the Sarvam pace mapping has a
+    # single definition (voice.py's prosody path and this one must agree).
+    pace = None
+    if rate:
+        try:
+            from pipeline.voice import _sarvam_pace
+            pace = _sarvam_pace(rate)
+        except Exception:
+            try:
+                pace = round(max(0.5, min(2.0, 1.30 + int(re.sub(r"[^-\d]", "", str(rate))) / 100)), 2)
+            except (TypeError, ValueError):
+                pace = None
 
     speaker = SARVAM_VOICES.get(lang, "maitreyi")
     if speaker.startswith("svc-"):
         if len(text) > 1000:
             raise ValueError("Sarvam cloned-voice requests are limited to 1000 characters")
+        body = {
+            "voice_id": speaker,
+            "text": text,
+            "language_code": f"{lang}-IN",
+        }
+        if pace:
+            body["pace"] = pace
         r = requests.post(
             "https://api.sarvam.ai/voices/clone",
             headers={"api-subscription-key": SARVAM_API_KEY},
-            data={
-                "voice_id": speaker,
-                "text": text,
-                "language_code": f"{lang}-IN",
-            },
+            data=body,
             timeout=60,
         )
+        if not r.ok and pace and "pace" in r.text.lower():
+            # Older clone deployments reject pace outright; drop it and keep the
+            # voice rather than failing the whole synthesis.
+            print("  ⚠️ Sarvam clone rejected pace; retrying at neutral speed", flush=True)
+            body.pop("pace", None)
+            r = requests.post(
+                "https://api.sarvam.ai/voices/clone",
+                headers={"api-subscription-key": SARVAM_API_KEY},
+                data=body,
+                timeout=60,
+            )
         if not r.ok:
             print(f"  ⚠️ Sarvam API Error {r.status_code}: {r.text}", flush=True)
             r.raise_for_status()
@@ -65,7 +101,8 @@ def _sarvam_tts(text, lang, wav_path):
         "Content-Type": "application/json"
     }
     
-    # MINIMAL PAYLOAD: Extra fields like pitch/pace cause 400 errors with cloned voices
+    # Sarvam rejects pitch/pace on the clone endpoint, so pace is only added to
+    # the standard endpoint below.
     payload = {
         "inputs": [text],
         "target_language_code": f"{lang}-IN",
@@ -75,6 +112,8 @@ def _sarvam_tts(text, lang, wav_path):
         "speech_sample_rate": 22050,
         "enable_preprocessing": True,
     }
+    if pace:
+        payload["pace"] = pace
     
     r = requests.post(url, json=payload, headers=headers, timeout=30)
     if not r.ok:
@@ -123,16 +162,33 @@ def _gemini_tts(text, lang, wav_path):
                 print(f"  ⚠️ Gemini {model} key {index + 1} failed: {e}", flush=True)
     raise Exception("All Gemini models failed")
 
-def _edge_tts(text, lang, out_path):
+def _edge_rate(rate):
+    """Map a channel rate like "+20%" onto Edge's rate string.
+
+    Edge TTS has no `pace` parameter — it takes its own "+N%" form. Dropping the
+    channel rate here made every fallback read at Edge's neutral default, which is
+    noticeably slower than the configured pacing: that is the "lagging, dragging"
+    voice users hear whenever Sarvam is unavailable.
+    """
+    match = re.search(r"-?\d+", str(rate or ""))
+    if not match:
+        return "+0%"
+    return f"{max(-50, min(100, int(match.group()))):+d}%"
+
+
+def _edge_tts(text, lang, out_path, rate=None):
     """Fallback 2: Edge TTS (100% Free, Unlimited)"""
     import asyncio, edge_tts
     voices = {"hi": "hi-IN-MadhurNeural", "te": "te-IN-MohanNeural", "en": "en-US-GuyNeural"}
+    edge_rate = _edge_rate(rate)
     async def run():
-        await edge_tts.Communicate(text, voices.get(lang, voices["en"])).save(out_path)
+        await edge_tts.Communicate(
+            text, voices.get(lang, voices["en"]), rate=edge_rate,
+        ).save(out_path)
     asyncio.run(run())
-    print(f"  ✅ TTS via Edge TTS (Free Fallback)", flush=True)
+    print(f"  ✅ TTS via Edge TTS (Free Fallback, rate {edge_rate})", flush=True)
 
-def synthesize(text, lang, output_path):
+def synthesize(text, lang, output_path, rate=None):
     """Main entry point: Sarvam (w/ retries) → Gemini TTS (w/ retries) → Edge TTS (always works).
 
     Each provider is retried up to _TTS_MAX_ATTEMPTS times with exponential backoff + jitter
@@ -147,7 +203,7 @@ def synthesize(text, lang, output_path):
     sarvam_ok = False
     for attempt in range(_TTS_MAX_ATTEMPTS):
         try:
-            _sarvam_tts(text, lang, wav_path)
+            _sarvam_tts(text, lang, wav_path, rate=rate)
             sarvam_ok = True
             break
         except requests.HTTPError as e:
@@ -169,8 +225,8 @@ def synthesize(text, lang, output_path):
                 break
 
     if sarvam_ok:
-        if output_path.endswith(".mp3") and shutil.which("ffmpeg"):
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", wav_path,
+        if output_path.endswith(".mp3") and ffmpeg_available():
+            subprocess.run([FF, "-y", "-loglevel", "error", "-i", wav_path,
                             "-codec:a", "libmp3lame", "-qscale:a", "2", output_path], check=True)
             return output_path
         return wav_path
@@ -193,15 +249,15 @@ def synthesize(text, lang, output_path):
                 break
 
     if gemini_ok:
-        if output_path.endswith(".mp3") and shutil.which("ffmpeg"):
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", wav_path,
+        if output_path.endswith(".mp3") and ffmpeg_available():
+            subprocess.run([FF, "-y", "-loglevel", "error", "-i", wav_path,
                             "-codec:a", "libmp3lame", "-qscale:a", "2", output_path], check=True)
             return output_path
         return wav_path
 
     # ── 3. Edge TTS — guaranteed fallback (free, Microsoft CDN) ─────────────
     print(f"  🔄 Using Edge TTS (free fallback)...", flush=True)
-    _edge_tts(text, lang, output_path)
+    _edge_tts(text, lang, output_path, rate=rate)
     return output_path
 
 

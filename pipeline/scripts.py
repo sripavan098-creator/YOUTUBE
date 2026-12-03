@@ -27,10 +27,10 @@ HOOK_MAX_WORDS = R.MAX_HOOK_WORDS
 HOOK_MAX_SECONDS = R.MAX_HOOK_SEC
 HOOK_CARD_MIN_WORDS = 2
 HOOK_CARD_MAX_WORDS = 5
-BEAT_MIN_WORDS = 5
+BEAT_MIN_WORDS = 1
 BEAT_MAX_WORDS = R.MAX_BEAT_WORDS
-MIN_BEATS = 6
-MAX_BEATS = 9
+MIN_BEATS = R.BEATS_RANGE[0]
+MAX_BEATS = R.BEATS_RANGE[1]
 SCRIPT_MIN_WORDS = R.TOTAL_WORDS[0]
 SCRIPT_MAX_WORDS = R.TOTAL_WORDS[1]
 STORY_FORMATS = {"explainer", "list", "versus", "timeline"}
@@ -172,10 +172,17 @@ STYLE:
   Total {script_min_words}-{script_max_words} words. Short, clear sentences.
 - Every beat gives NEW information or a new emotion. No filler, no recap.
 - Use ONLY facts from KEY_FACTS and SOURCE. Never invent numbers, quotes or dates.
-- 'shot' is a PHOTO search: a concrete, photogenic subject that matches the
-  line, such as "smartphone in hand", "indian street night", "server room", "stock market
-  screen", "student laptop". No abstract words, no brand names, no people's names. Add
-  "india" when a local feel helps. Never repeat a shot query.
+- 'shot' is a PHOTO search: 2-4 words naming a CONCRETE, VISIBLE, PHOTOGRAPHABLE subject
+  that matches the line. Good examples: "smartphone in hand", "indian street night",
+  "server room blue", "stock market screen", "student laptop india", "rupee notes closeup",
+  "finance minister speaking at podium", "upi payment screen".
+  Never use abstract or mental-state adjectives/verbs (thinking, worried, planning,
+  concerned, confused, hopeful, surprised, discussing, analyzing, meeting) — these
+  cannot be photographed, and image search returns stock filler.
+  NEVER use abstract nouns (concept, idea, future, technology, innovation, market, economy,
+  growth, digital, security, strategy, policy, vision, transformation, disruption, trend).
+  NEVER use brand names, logos, maps, flags, or currency symbols.
+  Add "india" when a local feel helps. Never repeat a shot query.
 
 Return ONLY raw JSON. No markdown, no code fences."""
 
@@ -290,7 +297,7 @@ def _extract_json(text):
         t = re.sub(r"\s*```\s*$", "", t)
     start, end = t.find("{"), t.rfind("}")
     if start == -1 or end == -1:
-        raise ValueError("no JSON object in model output")
+        raise ValueError("no valid JSON object in model output")
     return json.loads(t[start:end + 1])
 
 
@@ -384,25 +391,31 @@ def _gemini(system, prompt, model, temperature=0.7, timeout=60):
 
 
 def _providers(cfg):
-    """Return (fn, model) pairs.
+    """Return (name, fn, model) triples in the order they should be tried.
 
-    The first pair uses our resilient multi-provider llm() wrapper which
-    automatically cascades through Groq → Gemini → OpenRouter → Together → Ollama.
-    The model name is passed through for Groq/Gemini selection; the resilience
-    layer maps it to equivalents on other providers automatically.
+    Every configured provider is a candidate; each one receives the model name
+    that provider understands (Groq/Gemini names for the first two, provider
+    defaults elsewhere).
     """
-    from pipeline.api_resilience import llm as _resilient_llm
+    from pipeline.api_resilience import active_providers
 
-    # Wrap the resilient caller so it matches the (system, prompt, model, temp) signature
-    def _resilient(system, prompt, model, temp=0.75):
-        return _resilient_llm(system, prompt, model, temp)
+    primary = cfg["model_primary"]
+    secondary = cfg.get("model_fallback") or primary
+    tertiary = cfg.get("model_fallback2")
 
-    primary = [(_resilient, cfg["model_primary"])]
-    # Keep original direct providers as final fallbacks in case resilience layer itself errors
-    fallbacks = [(_groq, cfg["model_primary"]), (_gemini, cfg["model_fallback"])]
-    if cfg.get("model_fallback2"):
-        fallbacks.append((_gemini, cfg["model_fallback2"]))
-    return primary + fallbacks
+    candidates = [
+        ("groq", _groq, primary),
+        ("gemini", _gemini, secondary),
+    ]
+    if tertiary:
+        candidates.append(("gemini", _gemini, tertiary))
+    seen = {"groq", "gemini"}
+    for name, fn in active_providers():
+        if name in seen:
+            continue
+        seen.add(name)
+        candidates.append((name, fn, primary))
+    return candidates
 
 
 def _dump(tag, text):
@@ -448,15 +461,20 @@ def check_script(d, lang=None):
     if not isinstance(beats, list) or not (MIN_BEATS <= len(beats) <= MAX_BEATS):
         return (f"need {MIN_BEATS}-{MAX_BEATS} beats, got "
                 f"{len(beats) if isinstance(beats, list) else 'none'}")
+
+    # Language-aware thresholds: Telugu is agglutinative — fewer words per beat
+    beat_min = R._TE_BEAT_MIN_WORDS if lang == "te" else BEAT_MIN_WORDS
+    total_min, total_max = R._TE_TOTAL_WORDS if lang == "te" else (SCRIPT_MIN_WORDS, SCRIPT_MAX_WORDS)
+
     lines = []
     shots = set()
     for i, b in enumerate(beats):
         if not isinstance(b, dict) or not str(b.get("line", "")).strip():
             return f"beat {i} has no line"
         n = len(b["line"].split())
-        if n < BEAT_MIN_WORDS or n > BEAT_MAX_WORDS:
-            return (f"beat {i} has {n} words (need {BEAT_MIN_WORDS}-{BEAT_MAX_WORDS}): "
-                    f"'{b['line']}' — {'expand this into a fuller sentence' if n < BEAT_MIN_WORDS else 'shorten this'}")
+        if n < beat_min or n > BEAT_MAX_WORDS:
+            return (f"beat {i} has {n} words (need {beat_min}-{BEAT_MAX_WORDS}): "
+                    f"'{b['line']}' — {'expand this into a fuller sentence' if n < beat_min else 'shorten this'}")
         shot = str(b.get("shot", "")).strip().lower()
         if not shot:
             return f"beat {i} has no shot"
@@ -469,10 +487,10 @@ def check_script(d, lang=None):
         return (f"hook is {hook_words} words (need <={HOOK_MAX_WORDS}, "
                 f"it must be spoken in {HOOK_MAX_SECONDS} s)")
     total = sum(len(l.split()) for l in lines)
-    if not (SCRIPT_MIN_WORDS <= total <= SCRIPT_MAX_WORDS):
-        gap = SCRIPT_MIN_WORDS - total if total < SCRIPT_MIN_WORDS else total - SCRIPT_MAX_WORDS
-        direction = f"add ~{gap} more words by expanding each beat line" if total < SCRIPT_MIN_WORDS else f"cut ~{gap} words"
-        return f"script is {total} words (need {SCRIPT_MIN_WORDS}-{SCRIPT_MAX_WORDS}): {direction}"
+    if not (total_min <= total <= total_max):
+        gap = total_min - total if total < total_min else total - total_max
+        direction = f"add ~{gap} more words by expanding each beat line" if total < total_min else f"cut ~{gap} words"
+        return f"script is {total} words (need {total_min}-{total_max}): {direction}"
     if not any("?" in l for l in lines[-2:]):
         return "no closing question in the last two beats"
     if not str(d.get("title", "")).strip():
@@ -516,7 +534,7 @@ def propose_angles(story, cfg):
         prompt += "\nTRENDING_SEARCH: " + ", ".join(story["trend_hits"][:3])
     errors = []
     slug = _slug(story["title"])
-    for fn, model in _providers(cfg):
+    for name, fn, model in _providers(cfg):
         raw = ""
         try:
             print(f"  angles via {model}...", flush=True)
@@ -571,7 +589,7 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
         base += "\n\nEDITOR NOTE: " + note
     errors = []
     slug = _slug(story["title"]) + "_" + lcfg["lang"]
-    for fn, model in _providers(cfg):
+    for name, fn, model in _providers(cfg):
         feedback = ""
         for attempt in range(3):
             raw = ""

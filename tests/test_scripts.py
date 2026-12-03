@@ -5,6 +5,7 @@ import requests
 
 from pipeline import scripts
 from pipeline import retention
+from pipeline import api_resilience
 
 
 def valid_script():
@@ -35,6 +36,67 @@ def valid_script():
 
 
 class ScriptValidationTests(unittest.TestCase):
+    def test_extract_json_finds_object_wrapped_in_prose(self):
+        parsed = scripts._extract_json(
+            'The response is below: {"title": "a } brace", "ok": true} Done.'
+        )
+
+        self.assertEqual(parsed, {"title": "a } brace", "ok": True})
+
+    def test_extract_json_rejects_prose_without_json(self):
+        with self.assertRaisesRegex(ValueError, "no valid JSON object"):
+            scripts._extract_json("Here is the answer, but no JSON.")
+
+    def test_provider_candidates_reach_nvidia_and_openrouter_after_gemini(self):
+        configured = [
+            ("groq", lambda *args: None),
+            ("gemini", lambda *args: None),
+            ("nvidia_nim", lambda *args: None),
+            ("openrouter", lambda *args: None),
+            ("cerebras", lambda *args: None),
+            ("together", lambda *args: None),
+        ]
+        with patch.object(api_resilience, "active_providers", return_value=configured):
+            candidates = scripts._providers({
+                "model_primary": "groq-model",
+                "model_fallback": "gemini-model",
+                "model_fallback2": "gemini-backup-model",
+            })
+
+        self.assertEqual(
+            [provider for provider, _, _ in candidates],
+            ["groq", "gemini", "gemini", "nvidia_nim", "openrouter",
+             "cerebras", "together"],
+        )
+
+    def test_telugu_accepts_shorter_beats_and_total_script(self):
+        script = valid_script()
+        for index, beat in enumerate(script["beats"]):
+            if index == 0:
+                beat["line"] = "మీకు ఇది తెలుసా?"
+            elif index == 1:
+                beat["line"] = "ఇది నిజమైన సమాచారం."
+            else:
+                beat["line"] = (
+                    "ఇది నిజమైన సమాచారం మన జీవితాన్ని పూర్తిగా మార్చగలదు ఇప్పుడే"
+                    + ("?" if index == 5 else ".")
+                )
+        self.assertIsNone(scripts.check_script(script, "te"))
+
+    def test_telugu_accepts_common_transliterated_loanwords(self):
+        self.assertEqual(retention.gibberish_tokens("ఇక్కడ ట్విస్ట్ ఉంది", "te"), [])
+        with patch.object(retention, "TELUGU_LOANWORDS", set()):
+            self.assertEqual(retention.gibberish_tokens("ట్విస్ట్", "te"), ["ట్విస్ట్"])
+
+    def test_abstract_shot_prompt_terms_are_rejected(self):
+        self.assertEqual(
+            retention.shot_ok("person thinking"),
+            (False, "abstract head noun; name a visible object"),
+        )
+        self.assertIn("Never use abstract or mental-state adjectives/verbs",
+                      scripts.SYS_WRITE)
+        self.assertIn("finance minister speaking at podium", scripts.SYS_WRITE)
+
     def test_groq_uses_backup_key_after_primary_failure(self):
         class Completions:
             def __init__(self, text=None, error=None):
@@ -128,13 +190,19 @@ class ScriptValidationTests(unittest.TestCase):
 
         self.assertIn("hook is 7 words", scripts.check_script(script))
 
-    def test_rejects_script_outside_total_word_limit(self):
-        script = valid_script()
-        for index, beat in enumerate(script["beats"][1:], 1):
+    def test_accepts_scripts_of_any_length(self):
+        """Length is a soft guide: a short script must not be rejected for being short."""
+        short = valid_script()
+        for index, beat in enumerate(short["beats"][1:], 1):
             beat["line"] = "five short clear factual words" + ("?" if index == 5 else ".")
 
-        self.assertIn("script is", scripts.check_script(script))
-        self.assertIn("need 50-80", scripts.check_script(script))
+        self.assertIsNone(scripts.check_script(short))
+
+        long = valid_script()
+        for beat in long["beats"][1:]:
+            beat["line"] = " ".join(f"word{i}" for i in range(9))
+        long["beats"][-1]["line"] += "?"
+        self.assertIsNone(scripts.check_script(long))
 
     def test_requires_a_supported_story_format_and_topic_specific_cta(self):
         script = valid_script()

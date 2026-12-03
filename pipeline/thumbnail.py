@@ -12,6 +12,10 @@ Requires: Pillow (pip install Pillow)
 If Pillow is unavailable it falls back to the ffmpeg frame extract so the pipeline
 never breaks.
 """
+from pipeline.ffmpeg import ffmpeg_bin as _ffmpeg_bin, ffmpeg_available
+
+FF = _ffmpeg_bin()
+
 import os
 import pathlib
 import textwrap
@@ -330,7 +334,7 @@ def generate_ig_cover(
     draw.text((75, 62), chip_text, font=brand_font, fill=(255, 255, 255))
 
     # Hook text — large, centred, upper half
-    hook_font_size = 120 if len(hook_text) < 20 else (96 if len(hook_text) < 35 else 76)
+    hook_font_size = 120 if len(hook_text) < 20 else (96 if len(hook_text) < 25 else 76)
     hook_font = _load_font(hook_font_size, lang)
     max_text_w = W - 120
     lines = _wrap_text(hook_text, hook_font, max_text_w, draw)
@@ -432,7 +436,7 @@ def make_thumbnails(
     if not yt_ok and video_path and pathlib.Path(video_path).is_file():
         try:
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
+                [FF, "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
                  "-frames:v", "1", "-q:v", "2",
                  "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
                         "pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black",
@@ -446,7 +450,7 @@ def make_thumbnails(
     if not ig_ok and video_path and pathlib.Path(video_path).is_file():
         try:
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
+                [FF, "-v", "error", "-y", "-ss", "0.5", "-i", str(video_path),
                  "-frames:v", "1", "-q:v", "2",
                  "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,"
                         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black",

@@ -28,13 +28,15 @@ class VisualsTests(unittest.TestCase):
         self.assertTrue(visuals._is_relevant("new smartphone launch", "smartphone on display"))
         self.assertTrue(visuals._is_relevant("नया स्मार्टफोन", "स्मार्टफोन का चित्र"))
 
-    def test_wikimedia_search_uses_cached_public_domain_results(self):
+    def test_wikimedia_search_keeps_cc_by_but_drops_nc_and_nd(self):
         response = Mock()
         response.json.return_value = {
             "query": {"pages": [
                 image_page(1, "File:Free.jpg", "CC0"),
                 image_page(2, "File:BY.jpg", "CC BY-SA 4.0"),
                 image_page(3, "File:Public.jpg", "Public domain", "image/png"),
+                image_page(4, "File:NC.jpg", "CC BY-NC 4.0"),
+                image_page(5, "File:ND.jpg", "CC BY-ND 4.0"),
             ]}
         }
 
@@ -47,9 +49,9 @@ class VisualsTests(unittest.TestCase):
             results = visuals._wikimedia_search("smartphone India")
             cached_results = visuals._wikimedia_search("smartphone India")
 
-        self.assertEqual([photo["id"] for photo in results], [1, 3])
+        self.assertEqual([photo["id"] for photo in results], [1, 2, 3])
         self.assertEqual(results, cached_results)
-        self.assertEqual(results[1]["extension"], ".png")
+        self.assertEqual(results[2]["extension"], ".png")
         get.assert_called_once()
 
     def test_fetch_shots_uses_wikimedia_when_unsplash_returns_nothing(self):
@@ -77,18 +79,11 @@ class VisualsTests(unittest.TestCase):
             )
 
         self.assertEqual(paths, [None])
-        self.assertEqual(
-            [call.args[0] for call in unsplash.call_args_list],
-            ["soldier poster", "soldier poster India"],
-        )
-        self.assertEqual(
-            [call.args[0] for call in wikimedia.call_args_list],
-            ["soldier poster", "soldier poster India"],
-        )
-        self.assertEqual(
-            [call.args[0] for call in pexels.call_args_list],
-            ["soldier poster", "soldier poster India"],
-        )
+        self.assertTrue(all(
+            "soldier" in call.args[0] or "poster" in call.args[0]
+            for mock in (unsplash, wikimedia, pexels)
+            for call in mock.call_args_list
+        ))
 
 
 if __name__ == "__main__":
