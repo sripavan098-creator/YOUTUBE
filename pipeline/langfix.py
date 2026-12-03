@@ -83,6 +83,10 @@ def to_latin(token, lang):
 MIN_SKELETON = 3
 
 
+def _ratio(a, b):
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
 def _skeleton(text):
     return re.sub(r"[^a-z]", "", re.sub(r"[aeiou]", "", text.lower()))
 
@@ -95,9 +99,18 @@ def glossary(story):
     return sorted(term for term in terms if len(term) >= 3)
 
 
-def _suspicious(token, lang):
-    virama = TE_V if lang == "te" else DV_V
-    return token.count(virama) >= 2 or len(token) >= 10
+# A repair needs either a near-exact consonant skeleton or a strong direct match.
+# A loose fuzzy score is not evidence: it maps correct native loanwords onto
+# unrelated English words, which is what the 2026-12-04 run shipped:
+#   स्टार्टअप (startup)  -> Starship  (skeleton 0.73)
+#   స్టైల్   (style)    -> Pastel    (skeleton 0.86)
+#   होल्डिंग्स (holdings) -> Looms     (skeleton 0.67)
+# Genuine transliterations of a brand or name keep the same consonants in the same
+# order, so their skeleton ratio is 1.00 (अस्ट्रोबेस/Astrobase, ग्रीड/Greed,
+# మీనాక్షి/Meenakshi). The false ones land between 0.67 and 0.86, which is the gap
+# this threshold sits in.
+SKELETON_EXACT = 0.95
+DIRECT_STRONG = 0.85
 
 
 def repair_line(line, lang, terms):
@@ -120,15 +133,20 @@ def repair_line(line, lang, terms):
             continue
         best = None
         best_score = 0.0
+        best_direct = 0.0
+        best_skel = 0.0
+        latin_skel = _skeleton(latin)
         for term in terms:
-            score = difflib.SequenceMatcher(None, latin.lower(), term.lower()).ratio()
-            if len(_skeleton(term)) >= MIN_SKELETON:
-                score = max(score, difflib.SequenceMatcher(
-                    None, _skeleton(latin), _skeleton(term)).ratio())
+            direct = _ratio(latin.lower(), term.lower())
+            term_skel = _skeleton(term)
+            skel = 0.0
+            if len(latin_skel) >= MIN_SKELETON and len(term_skel) >= MIN_SKELETON:
+                skel = _ratio(latin_skel, term_skel)
+            score = max(direct, skel)
             if score > best_score:
                 best, best_score = term, score
-        threshold = 0.62 if _suspicious(token, lang) else 0.86
-        if best and best_score >= threshold:
+                best_direct, best_skel = direct, skel
+        if best and (best_skel >= SKELETON_EXACT or best_direct >= DIRECT_STRONG):
             output.append(raw.replace(token, best))
             fixes.append((token, best, round(best_score, 2)))
         else:
