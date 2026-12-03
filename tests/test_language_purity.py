@@ -135,11 +135,12 @@ class MetadataLanguageTests(unittest.TestCase):
         self.assertIn("title has untranslated English",
                       retention.gates(script, "te"))
 
-    def test_english_description_is_rejected(self):
+    def test_description_is_not_gated_because_harden_rebuilds_it(self):
+        # titles.harden() overwrites description from the beats, so rejecting it
+        # here only burns a retry and cannot change what ships.
         script = self._script()
         script["description"] = "NIST Post-Quantum Cryptography standards."
-        self.assertIn("description has untranslated English",
-                      retention.gates(script, "te"))
+        self.assertIsNone(retention.gates(script, "te"))
 
     def test_urls_hashtags_and_handles_are_allowed_in_metadata(self):
         script = self._script()
