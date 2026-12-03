@@ -1,6 +1,7 @@
 import argparse
 import datetime
 import json
+import math
 import os
 import pathlib
 import re
@@ -86,7 +87,13 @@ for _cfg_key in ("model_primary", "model_fallback", "model_fallback2"):
 
 # Angle generation costs one LLM call per story, so generate for a wider pool than we
 # need: skipped or failed stories must not leave a channel short of its 4 videos.
-ANGLE_POOL = 4
+#
+# The pool must also be wider than ONE channel's needs, not just wider than a batch.
+# At 4 it exactly equalled stories_per_channel, so both channels consumed the same four
+# stories and every Telugu video was the same news as a Hindi video. Two channels
+# publishing identical topics daily is the pattern YouTube's reused-content policy
+# targets, so the pool now scales with the number of channels.
+ANGLE_POOL_HEADROOM = 2
 
 # Slot offset per batch:
 # batch 0 (morning)   → slot_offset=0  → yt_start   (08:30)
@@ -95,7 +102,6 @@ ANGLE_POOL = 4
 # batch 3 (night)     → slot_offset=3  → yt_start_4 (21:00)
 # The offset is passed to publish_yt._slot(index=slot_offset+i) so the index
 # modulo the number of configured slots picks the right time key.
-_STORIES = CFG.get("stories_per_channel", 4)
 _SPD = CFG.get("shorts_per_day", 2)   # 4 → 4 batches/day
 
 
@@ -123,33 +129,78 @@ def _ig_slots(day, count, start_hour=12, end_hour=21):
     return out
 
 
-def _assign(picked, channels):
-    """Give each channel its best-fit stories, allowing a story to serve both channels.
+def _per_batch():
+    """Videos one batch should produce per channel.
 
-    A story covered by both channels uses a different angle on each, so the two videos
-    are genuinely different pieces rather than one script in two languages.
+    `stories_per_channel` is a DAILY total, but each scheduled batch calls morning()
+    separately, so it must be split across the day. Treating it as a per-batch figure
+    multiplied output by the batch count: 8 stories x 4 batches x 2 channels = 64
+    uploads/day against a documented intent of 2 per batch.
     """
-    per = CFG["stories_per_channel"]
+    daily = int(CFG.get("stories_per_channel", 4) or 4)
+    batches = max(1, int(CFG.get("shorts_per_day", 1) or 1))
+    return max(1, math.ceil(daily / batches))
+
+
+def _assign(picked, channels):
+    """Give each channel its own best-fit stories, preferring stories no other channel took.
+
+    Sharing a story across channels is the single largest source of "these videos look
+    the same". Even with a different angle and a different language, two channels running
+    the same news on the same day read as one operation republishing content, which is
+    what YouTube's reused-content policy penalises. So a story is shared only when the
+    pool cannot fill every channel exclusively, and even then it is only ever shared
+    twice.
+
+    Two passes: first give every channel stories nobody else has, then fill any remaining
+    shortfall from what is left. Because the exclusive pass runs for all channels before
+    the shared pass, one greedy channel can no longer drain the pool.
+    """
+    per = _per_batch()
     assigned = {ch: [] for ch in channels}
 
     # Least-flexible channel first: South-India fits are scarcer than India fits,
     # so claim those before the broader channel consumes the pool.
     order = sorted(channels, key=lambda c: 0 if channels[c]["audience"] == "south_india" else 1)
 
-    for ch in order:
+    def fit_for(ch):
         audience = channels[ch]["audience"]
+
         def fit(item):
             story, _ = item
             relevance = story.get("channel_scores", {}).get(ch, 0)
             if audience == "south_india":
                 return (story.get("fits_south", False), relevance, story["score"])
             return (story.get("fits_india", False), relevance, story["score"])
-        for story, angles in sorted(picked, key=fit, reverse=True):
+
+        return fit
+
+    def taken(ch):
+        return {s["url"] for s, _ in assigned[ch]}
+
+    # Pass 1 — exclusivity: only take a story no other channel has claimed.
+    claimed = set()
+    for ch in order:
+        for story, angles in sorted(picked, key=fit_for(ch), reverse=True):
             if len(assigned[ch]) >= per:
                 break
-            if any(s["url"] == story["url"] for s, _ in assigned[ch]):
+            if story["url"] in claimed:
                 continue
             assigned[ch].append((story, angles))
+            claimed.add(story["url"])
+
+    # Pass 2 — shortfall: reuse a story rather than ship a channel short of its quota.
+    for ch in order:
+        if len(assigned[ch]) >= per:
+            continue
+        mine = taken(ch)
+        for story, angles in sorted(picked, key=fit_for(ch), reverse=True):
+            if len(assigned[ch]) >= per:
+                break
+            if story["url"] in mine:
+                continue
+            assigned[ch].append((story, angles))
+            mine.add(story["url"])
     return assigned
 
 
@@ -208,7 +259,9 @@ def morning(slot_offset: int = 0, channel_filter=None):
       batch 2  slot_offset=2  → yt_start_3 18:00
       batch 3  slot_offset=3  → yt_start_4 21:00
 
-    With 2 channels × 4 slots = 8 YT Shorts per day → 240 in 30 days.
+    stories_per_channel is a DAILY total per channel, so each batch produces
+    stories_per_channel / shorts_per_day videos per channel. With 8 and 4 that is
+    2 per channel per batch: 2 channels x 2 x 4 batches = 16 Shorts per day.
     """
     day = datetime.date.today().isoformat()
     channels = {
@@ -226,7 +279,10 @@ def morning(slot_offset: int = 0, channel_filter=None):
         return
 
     pairs = []
-    for story in fresh[:ANGLE_POOL]:
+    # Enough stories for every channel to work exclusively, plus headroom for stories
+    # that fail angle generation or get skipped in review.
+    pool = max(1, _per_batch()) * len(channels) * ANGLE_POOL_HEADROOM
+    for story in fresh[:pool]:
         try:
             pairs.append((story, scripts.propose_angles(story, CFG)))
         except Exception as e:
