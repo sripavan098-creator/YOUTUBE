@@ -363,9 +363,14 @@ def _groq(system, prompt, model, temperature=0.7):
 
 
 def _gemini(system, prompt, model, temperature=0.7, timeout=60):
-    def call():
+    # A 404 means this key cannot see that model name, not that the key is dead, so
+    # fall through the known-good names before giving up on the key. Without this the
+    # script path burned every retry on one retired name and every story failed.
+    from pipeline.api_resilience import _gemini_model_chain
+
+    def call(name):
         r = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{name}:generateContent",
             headers={"x-goog-api-key": key},
             json={"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}],
                   "generationConfig": {"responseMimeType": "application/json",
@@ -377,17 +382,27 @@ def _gemini(system, prompt, model, temperature=0.7, timeout=60):
     keys = gemini_keys()
     if not keys:
         raise RuntimeError("GEMINI_API_KEY is not configured")
+    last_error = None
     for index, key in enumerate(keys):
-        try:
-            result = _with_retry(call)
-            if index:
-                print("  Gemini backup key succeeded", flush=True)
-            return result
-        except requests.HTTPError as error:
-            if index + 1 == len(keys):
-                raise
-            print(f"  Gemini key {index + 1} failed ({_status_of(error) or 'error'}), "
-                  "trying backup key...", flush=True)
+        for name in _gemini_model_chain(model):
+            try:
+                try:
+                    result = _with_retry(lambda n=name: call(n))
+                except requests.HTTPError as error:
+                    if _status_of(error) == 404:
+                        print(f"  Gemini model {name} unavailable for this key (404), "
+                              "trying next name", flush=True)
+                        last_error = error
+                        continue
+                    raise
+                if index or name != model:
+                    print(f"  Gemini ok via {name}"
+                          + (" (backup key)" if index else ""), flush=True)
+                return result
+            except requests.HTTPError as error:
+                last_error = error
+                break
+    raise last_error or RuntimeError("no Gemini model available for this key")
 
 
 def _providers(cfg):

@@ -167,6 +167,55 @@ def latin_runs(line, ignore_urls=False):
     return out
 
 
+# Single Latin tokens are usually proper nouns (Astrobase, SpaceX, Dots), and Indian
+# language media legitimately keeps many brand names in Latin. What actually reads as
+# machine-translated is a multi-word English phrase dropped into a native sentence,
+# e.g. "government guidance" or "listening identity". So the gate fires on runs of two
+# or more, plus a small set of high-frequency English words that are never names.
+ENGLISH_WORDS = {
+    "the", "and", "this", "that", "your", "with", "for", "from", "are", "was",
+    "will", "can", "not", "new", "more", "best", "million", "billion", "percent",
+    "government", "guidance", "listening", "identity", "experience", "wrapped",
+    "subscribe", "source", "follow", "watch", "update", "latest", "news",
+}
+
+
+def stray_phrases(line, ignore_urls=False):
+    """English inside a native line that reads as untranslated, not as a name.
+
+    A solitary Latin token is almost always a proper noun (Astrobase, Dots) and
+    Indian-language media keeps brand names in Latin. The machine-made tell is a
+    multi-word English phrase ("government guidance", "listening identity") or a
+    common English word. Capitalised runs are treated as names, so "SpaceX Falcon"
+    passes while "new policy" does not.
+    """
+    text = str(line)
+    if ignore_urls:
+        text = re.sub(r"https?://\S+", " ", text)
+        text = re.sub(r"www\.\S+", " ", text)
+        text = re.sub(r"\S+@\S+", " ", text)
+
+    found, run = [], []
+    for raw in text.split():
+        token = raw.strip(_STRIP)
+        low = token.lower().replace("'s", "").replace("\u2019s", "")
+        if (raw.startswith(("#", "@")) or not re.search(r"[a-z]", low)
+                or low in LATIN_ALLOWED):
+            if len(run) >= 2 and any(t[0].islower() for t in run):
+                found.append(" ".join(run))
+            run = []
+            continue
+        run.append(token)
+    if len(run) >= 2 and any(t[0].islower() for t in run):
+        found.append(" ".join(run))
+
+    for raw in text.split():
+        token = raw.strip(_STRIP)
+        if token.lower() in ENGLISH_WORDS:
+            found.append(token)
+    return list(dict.fromkeys(found))
+
+
 def gibberish_tokens(text, lang):
     """Detect invented native-script transliterations as a safety net."""
     consonant, matra, virama = _kind(lang)
@@ -284,18 +333,18 @@ def gates(script, lang):
     # script, and the prompt's "no Latin letters" rule was never enforced.
     if lang in ("hi", "te"):
         for index, line in enumerate(lines):
-            stray = latin_runs(line)
+            stray = stray_phrases(line)
             if stray:
                 return (f"beat {index} has untranslated English {stray}; "
                         f"write it in native script as people say it")
-        # The title and description are what a viewer and a reviewer read first, and
-        # they were never checked. URLs and hashtags are stripped before checking
-        # because those are legitimately Latin.
-        for field in ("title", "description", "cta_text", "cta_screen"):
+        # title/cta_text/cta_screen are what the viewer reads. description is NOT
+        # checked because titles.harden() rebuilds it from the beats afterwards, so
+        # rejecting it only costs a retry and changes nothing that ships.
+        for field in ("title", "cta_text", "cta_screen"):
             value = str(script.get(field) or "").strip()
             if not value:
                 continue
-            stray = latin_runs(value, ignore_urls=True)
+            stray = stray_phrases(value, ignore_urls=True)
             if stray:
                 return (f"{field} has untranslated English {stray}; "
                         f"write it in native script as people say it")

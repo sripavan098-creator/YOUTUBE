@@ -48,3 +48,43 @@ class ScriptPathBreakerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScriptPathGeminiModelFallbackTests(unittest.TestCase):
+    """A 404 on one model name must not fail the whole story.
+
+    Every story in the 2026-12-03 run died because config.yaml asks for
+    gemini-2.5-flash, the key 404s it, and scripts._gemini had no name fallback --
+    only api_resilience._call_gemini did, and the script path never calls that.
+    """
+
+    def _resp(self, status, text="{}"):
+        r = mock.Mock()
+        r.status_code = status
+        r.json.return_value = {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+        if status >= 400:
+            import requests
+            r.raise_for_status.side_effect = requests.HTTPError(
+                f"{status} Client Error", response=r)
+        else:
+            r.raise_for_status.return_value = None
+        return r
+
+    def test_404_falls_through_to_a_working_model_name(self):
+        seen = []
+
+        def fake_post(url, **kw):
+            name = url.split("/models/")[1].split(":")[0]
+            seen.append(name)
+            if name == "gemini-2.5-flash":
+                return self._resp(404)
+            return self._resp(200, '{"ok": 1}')
+
+        with mock.patch.object(scripts, "gemini_keys", return_value=["k"]), \
+             mock.patch("pipeline.scripts.requests.post", side_effect=fake_post):
+            out = scripts._gemini("sys", "prompt", "gemini-2.5-flash")
+
+        self.assertEqual(out, '{"ok": 1}')
+        self.assertIn("gemini-2.5-flash", seen)
+        self.assertGreater(len(seen), 1,
+                           "should have tried a fallback model name after the 404")
