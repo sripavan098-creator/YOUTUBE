@@ -554,7 +554,7 @@ def propose_angles(story, cfg):
     for name, fn, model in _providers(cfg):
         raw = ""
         try:
-            print(f"  angles via {model}...", flush=True)
+            print(f"  angles via {name} ({model})...", flush=True)
             raw = fn(SYS_ANGLES, prompt, model, 0.8)
             angles = _extract_json(raw).get("angles", [])
             reason = _check_angles(angles)
@@ -564,11 +564,11 @@ def propose_angles(story, cfg):
                     a["angle_id"] = chr(65 + i)
                 return angles
             _dump(f"{slug}_angles_{model.replace('/', '-')}", raw)
-            errors.append(f"{model}: {reason}")
+            errors.append(f"{name}: {reason}")
         except Exception as e:
             if raw:
                 _dump(f"{slug}_angles_{model.replace('/', '-')}", raw)
-            errors.append(f"{model}: {e}")
+            errors.append(f"{name}: {e}")
     raise RuntimeError("angle generation failed -> " + " | ".join(errors))
 
 
@@ -620,7 +620,8 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
         for attempt in range(3):
             raw = ""
             try:
-                print(f"  script [{lcfg['lang']}] via {model} try {attempt + 1}...", flush=True)
+                print(f"  script [{lcfg['lang']}] via {name} ({model}) "
+                      f"try {attempt + 1}...", flush=True)
                 raw = fn(system, base + feedback, model, 0.75)
                 data = _extract_json(raw)
                 reason = check_script(data, lcfg.get("lang"))
@@ -651,11 +652,11 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                 feedback = (f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {reason}. "
                             f"Fix exactly that and return the full JSON again.")
                 _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)
-                errors.append(f"{model}#{attempt + 1}: {reason}")
+                errors.append(f"{name}#{attempt + 1}: {reason}")
             except Exception as e:
                 if raw:
                     _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)
-                errors.append(f"{model}#{attempt + 1}: {e}")
+                errors.append(f"{name}#{attempt + 1}: {e}")
                 _cb_failure(name)
                 break
     raise RuntimeError("script writing failed -> " + " | ".join(errors))
