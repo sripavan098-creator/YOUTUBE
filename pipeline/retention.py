@@ -61,6 +61,9 @@ CTA_REASON = [
     "లిస్ట్", "బ్రాండ్", "జాబితా", "సెట్టింగ", "స్టెప్", "లింక్", "చెక్",
     "लिस्ट", "ब्रांड", "सेटिंग", "स्टेप", "लिंक", "चेक",
     "list", "brands", "settings", "steps", "link", "check",
+    # "guide" — the channels' own CTA promises a guide link in bio. Without this the
+    # configured CTA failed the gate and the script was thrown away.
+    "गाइड", "గైడ్", "guide",
 ]
 ABSTRACT_SHOT = {
     # generic/vague nouns
@@ -163,6 +166,9 @@ _HARD_ABSTRACT = {
 }
 
 
+SHOT_MAX_WORDS = 5
+
+
 def shot_ok(query):
     """A shot must name something a camera can point at.
 
@@ -173,8 +179,13 @@ def shot_ok(query):
     usable footage and pushed scenes onto the poster fallback.
     """
     words = [word for word in str(query).lower().split() if word]
-    if not (2 <= len(words) <= 4):
-        return False, "shot must be 2-4 concrete words"
+    # 5 is allowed because natural English descriptions of a concrete scene run to
+    # five words ("indian person looking at phone"). The old 4-word ceiling rejected
+    # the model's own best output, so every beat burned its retries and the batch
+    # died. Length is a sanity check here; concreteness is enforced by the two
+    # checks below, which is what actually decides whether stock footage exists.
+    if not (2 <= len(words) <= SHOT_MAX_WORDS):
+        return False, f"shot must be 2-{SHOT_MAX_WORDS} concrete words"
     if all(word in ABSTRACT_SHOT for word in words):
         return False, "abstract word; name a visible object"
     if words[-1] in _HARD_ABSTRACT:

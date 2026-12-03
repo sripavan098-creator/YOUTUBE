@@ -407,7 +407,9 @@ def _providers(cfg):
         ("groq", _groq, primary),
         ("gemini", _gemini, secondary),
     ]
-    if tertiary:
+    # config.yaml sets both fallbacks to the same model, which used to mean the same
+    # Gemini call was attempted twice in a row. Only add a distinct name.
+    if tertiary and tertiary != secondary:
         candidates.append(("gemini", _gemini, tertiary))
     seen = {"groq", "gemini"}
     for name, fn in active_providers():

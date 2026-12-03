@@ -280,9 +280,15 @@ def morning(slot_offset: int = 0, channel_filter=None):
 
     pairs = []
     # Enough stories for every channel to work exclusively, plus headroom for stories
-    # that fail angle generation or get skipped in review.
-    pool = max(1, _per_batch()) * len(channels) * ANGLE_POOL_HEADROOM
+    # that fail angle generation or get skipped in review. Angle generation is one LLM
+    # call per story, so stop as soon as the headroom is met: on a rate-limited free
+    # tier, spending quota on stories this batch cannot use is what starves the batch
+    # that follows.
+    needed = max(1, _per_batch()) * len(channels)
+    pool = needed * ANGLE_POOL_HEADROOM
     for story in fresh[:pool]:
+        if len(pairs) >= needed + ANGLE_POOL_HEADROOM:
+            break
         try:
             pairs.append((story, scripts.propose_angles(story, CFG)))
         except Exception as e:
