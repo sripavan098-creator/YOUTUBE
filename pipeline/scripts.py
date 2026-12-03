@@ -591,7 +591,16 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
         base += "\n\nEDITOR NOTE: " + note
     errors = []
     slug = _slug(story["title"]) + "_" + lcfg["lang"]
+    from pipeline.api_resilience import _cb_failure, _cb_ok, _cb_success
+
     for name, fn, model in _providers(cfg):
+        # The circuit breaker was only wired into api_resilience.llm(), which this path
+        # does not use. A provider that is rate-limited therefore paid the full backoff
+        # on every single script for the whole run instead of being skipped.
+        if not _cb_ok(name):
+            print(f"  ⚡ {name}: circuit open — skipping", flush=True)
+            errors.append(f"{name}: circuit open")
+            continue
         feedback = ""
         for attempt in range(3):
             raw = ""
@@ -601,6 +610,7 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                 data = _extract_json(raw)
                 reason = check_script(data, lcfg.get("lang"))
                 if reason is None:
+                    _cb_success(name)
                     data = _finish(data, lcfg)
                     data["archetype"] = archetype
                     if cfg.get("polish", True):
@@ -631,6 +641,7 @@ def write_script(story, angle, lcfg, cfg, note="", archetype="stake"):
                 if raw:
                     _dump(f"{slug}_{model.replace('/', '-')}_{attempt}", raw)
                 errors.append(f"{model}#{attempt + 1}: {e}")
+                _cb_failure(name)
                 break
     raise RuntimeError("script writing failed -> " + " | ".join(errors))
 
